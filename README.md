@@ -47,6 +47,9 @@ the report.
 - `normalization/b2_lossless_check.sql` — lossless-join check for B2 on sample data
   (temporary tables, rolled back):
   `psql -X -v ON_ERROR_STOP=1 -d cmpe351_food -f normalization/b2_lossless_check.sql`
+- `normalization/b3_zone_courier_check.sql` — B3: the FD lost by the BCNF
+  decomposition, and the constraints that enforce both FDs (rolled back):
+  `psql -X -v ON_ERROR_STOP=1 -d cmpe351_food -f normalization/b3_zone_courier_check.sql`
 - `docs/ER.pdf` — ER diagram
 - `docs/REPORT.pdf` — final report
 

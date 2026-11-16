@@ -391,3 +391,138 @@ the transaction). Normalization keeps the current price in one place; BR4 keeps
 the agreed price on the transaction. Both decisions are correct at the same time.
 
 ## B3. A 3NF-but-not-BCNF case (zone_courier)
+
+```text
+zone_courier(district, branch_code, courier_id)
+```
+
+> A district can be served by several branches; for a given district and branch
+> there is exactly one responsible courier, and each courier works for exactly
+> one branch.
+
+### Functional dependencies
+
+```text
+G1  district, branch_code → courier_id     (one responsible courier per district and branch)
+G2  courier_id            → branch_code    (each courier works for exactly one branch)
+```
+
+FDs that do **not** hold:
+
+- `district → branch_code`: a district can be served by several branches.
+- `courier_id → district`: nothing limits a courier to one district. This
+  design assumes a courier can be responsible for several districts of their
+  branch (in the sample, K12 covers Üsküdar and Ortaköy).
+
+### Candidate keys
+
+`district` appears on no right-hand side, so it belongs to every key. It is not
+a key on its own: `{district}+ = {district}`.
+
+```text
+{district, branch_code}+ = {district, branch_code, courier_id}   (G1)              → key
+{district, courier_id}+  = {district, courier_id, branch_code}   (G2, then G1)     → key
+{branch_code, courier_id}+ = {branch_code, courier_id}           (no district)     → not a key
+```
+
+**Candidate keys: `{district, branch_code}` and `{district, courier_id}`.**
+Both are minimal, since no single attribute is a key. Every attribute appears in
+some key, so all three attributes are prime.
+
+### In 3NF
+
+3NF requires, for every non-trivial FD X → A, that X is a superkey **or A is prime**.
+
+- G1: `{district, branch_code}` is a key. ✓
+- G2: `courier_id` is not a superkey, but `branch_code` is prime (part of the
+  key `{district, branch_code}`). ✓ by the prime exception.
+
+The relation is in 3NF. It is also in 2NF, since there are no non-prime attributes.
+
+### Not in BCNF
+
+BCNF drops the prime exception: every X → A needs X to be a superkey.
+**G2 `courier_id → branch_code` violates BCNF**, because `courier_id` alone is not a superkey.
+
+Effect in the data: a courier's branch is repeated in every row for every
+district they cover. If K12 moved from BJK to KDK, every K12 row would have to
+be updated; missing one leaves K12 in two branches at once.
+
+### Decomposition to BCNF
+
+Decompose on the violating FD G2:
+
+```text
+courier_branch   (courier_id, branch_code)     PK: courier_id
+district_courier (district, courier_id)        PK: (district, courier_id)
+                                               FK courier_id → courier_branch
+```
+
+Both are in BCNF: in each, the only non-trivial FD has the key on its left side.
+The decomposition is lossless, because the common attribute `courier_id` is the
+key of `courier_branch` (G2).
+
+### The FD that is lost
+
+**G1 `district, branch_code → courier_id` is no longer enforceable inside one
+table.** Its attributes are split across both relations: `branch_code` is only
+in `courier_branch`, and `district` is only in `district_courier`. Checking it
+needs a join.
+
+`normalization/b3_zone_courier_check.sql` shows the consequence. With the BCNF
+tables, inserting `(Moda, K09)` next to `(Moda, K07)` is accepted, because each
+table on its own stays valid. Only the join reveals that Moda now has two
+responsible KDK couriers:
+
+| district | branch_code | couriers |
+| --- | --- | --- |
+| Moda | KDK | K07, K09 |
+
+This is the price of BCNF here: it removes the redundancy of G2 but loses
+dependency preservation for G1. Some relations have no decomposition that is
+both in BCNF and dependency-preserving; this is one of them.
+
+### What to do about it
+
+| Option | How G1 is enforced | How G2 is enforced | Drawback |
+| --- | --- | --- | --- |
+| A. BCNF tables + trigger | A trigger on `district_courier` joins `courier_branch` and rejects a second courier of the same branch for the district | PK of `courier_branch` | Procedural code; two concurrent inserts can both pass the check (a write skew) unless the trigger locks the rows it reads |
+| **B. Keep the 3NF table, add a composite FK (chosen)** | `PRIMARY KEY (district, branch_code)` | `FOREIGN KEY (courier_id, branch_code) REFERENCES courier (courier_id, branch_code)`, where `courier_id` is the key of `courier` | `branch_code` is stored redundantly in `zone_courier`, but the FK makes it impossible for that copy to disagree with the courier's branch |
+| C. Keep the 3NF table without the FK | Primary key | Not enforced | A courier can appear under two branches; this is exactly the anomaly BCNF warns about |
+
+**Chosen: option B.** Every rule is declarative, so the database enforces it
+for every writer and under concurrency, and no trigger is needed. The redundancy
+is harmless because it is controlled: `courier` holds the only real copy of
+`courier_id → branch_code`, and the composite FK forces `zone_courier` to agree
+with it. Moving a courier to another branch is a deliberate change that the FK
+blocks until the courier's zone rows are reassigned.
+
+```sql
+CREATE TABLE courier (
+  courier_id  text PRIMARY KEY,
+  branch_code text NOT NULL,
+  UNIQUE (courier_id, branch_code)          -- target of the composite FK
+);
+
+CREATE TABLE zone_courier (
+  district    text NOT NULL,
+  branch_code text NOT NULL,
+  courier_id  text NOT NULL,
+  PRIMARY KEY (district, branch_code),      -- G1 and candidate key 1
+  UNIQUE (district, courier_id),            -- candidate key 2
+  FOREIGN KEY (courier_id, branch_code) REFERENCES courier (courier_id, branch_code)  -- G2
+);
+```
+
+Test results from the script (PostgreSQL 17.11):
+
+| Insert | Breaks | Result |
+| --- | --- | --- |
+| `(Moda, KDK, K09)`: a second KDK courier for Moda | G1 | rejected, `unique_violation` → **PASS** |
+| `(Beyoğlu, BJK, K07)`: K07 listed under BJK, but K07 works for KDK | G2 | rejected, `foreign_key_violation` → **PASS** |
+| `(Moda, BJK, K12)`: BJK also serves Moda with its own courier | nothing | accepted → **PASS** |
+
+The `UNIQUE (courier_id, branch_code)` on `courier` looks redundant, because
+`courier_id` is already the primary key. It is needed because PostgreSQL only
+accepts a foreign key that references columns with a primary key or unique
+constraint on exactly those columns.
