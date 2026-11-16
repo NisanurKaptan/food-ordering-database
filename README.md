@@ -50,7 +50,9 @@ the report.
 - `normalization/b3_zone_courier_check.sql` — B3: the FD lost by the BCNF
   decomposition, and the constraints that enforce both FDs (rolled back):
   `psql -X -v ON_ERROR_STOP=1 -d cmpe351_food -f normalization/b3_zone_courier_check.sql`
-- `docs/ER.pdf` — ER diagram
+- `docs/ER.pdf` — ER diagram (Chen notation); source `docs/er/er_v1.puml`,
+  text version and modelling decisions in `docs/er-model.md`. Rebuild with:
+  `PLANTUML_LIMIT_SIZE=8192 plantuml -tsvg docs/er/er_v1.puml && rsvg-convert -f pdf -o docs/ER.pdf docs/er/er_v1.svg`
 - `docs/REPORT.pdf` — final report
 
 ## Demo video

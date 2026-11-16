@@ -1,0 +1,347 @@
+@startchen er_v1
+' ER diagram v1 — S3 Food Ordering (Lezzet Durağı), Chen notation.
+' Render:  plantuml -tsvg docs/er/er_v1.puml   (also -tpng)
+' Text version and reasons: docs/er-model.md
+'
+' Legend: double rectangle = weak entity, double diamond = identifying relationship,
+' underlined = key, double ellipse = multivalued, dashed ellipse = derived,
+' thick line = total participation, thin line = partial participation.
+' PlantUML has no dashed underline, so partial keys are named "... (partial key)".
+
+' ---------------- Branches and staff ----------------
+entity BRANCH {
+  branch_id <<key>>
+  code
+  name
+  city
+  district
+  address
+  phone
+}
+
+entity DELIVERY_ZONE <<weak>> {
+  "district (partial key)" as district
+  delivery_fee
+}
+
+entity EMPLOYEE {
+  employee_id <<key>>
+  full_name
+  phone
+  hire_date
+  monthly_wage
+}
+
+entity COURIER {
+  vehicle_type
+  licence_plate
+}
+
+entity COOK {
+  kitchen_station
+}
+
+entity COURIER_SHIFT {
+  shift_id <<key>>
+  starts_at
+  ends_at
+}
+
+relationship ZONE_OF <<identifying>> {
+}
+relationship WORKS_AT {
+}
+relationship MANAGES {
+}
+relationship WORKS_SHIFT {
+}
+
+BRANCH -1- ZONE_OF
+ZONE_OF =N= DELIVERY_ZONE
+EMPLOYEE =N= WORKS_AT
+WORKS_AT -1- BRANCH
+EMPLOYEE -1- MANAGES
+MANAGES -N- EMPLOYEE
+EMPLOYEE ->- d { COURIER, COOK }
+COURIER -1- WORKS_SHIFT
+WORKS_SHIFT =N= COURIER_SHIFT
+
+' ---------------- Customers and wallets ----------------
+entity CUSTOMER {
+  customer_id <<key>>
+  full_name
+  phone
+  email
+  created_at
+  wallet_balance <<derived>>
+}
+
+entity CUSTOMER_ADDRESS <<weak>> {
+  "address_no (partial key)" as address_no
+  label
+  city
+  district
+  street
+}
+
+entity WALLET_TRANSACTION {
+  txn_id <<key>>
+  kind
+  amount
+  created_at
+}
+
+relationship HAS_ADDRESS <<identifying>> {
+}
+relationship HAS_TXN {
+}
+
+CUSTOMER =1= HAS_ADDRESS
+HAS_ADDRESS =N= CUSTOMER_ADDRESS
+CUSTOMER -1- HAS_TXN
+HAS_TXN =N= WALLET_TRANSACTION
+
+' ---------------- Menu, recipes, ingredients ----------------
+entity CATEGORY {
+  category_id <<key>>
+  name
+}
+
+entity MENU_ITEM {
+  menu_item_id <<key>>
+  code
+  name
+  menu_price
+  is_active
+}
+
+entity INGREDIENT {
+  ingredient_id <<key>>
+  code
+  name
+  unit
+  batch_yield
+}
+
+relationship IN_CATEGORY {
+}
+relationship RECIPE {
+  quantity_per_portion
+}
+relationship PREP_RECIPE {
+  quantity_per_batch
+}
+relationship STOCKS {
+  on_hand <<derived>>
+  reserved
+  reorder_level
+}
+
+MENU_ITEM =N= IN_CATEGORY
+IN_CATEGORY -1- CATEGORY
+MENU_ITEM =M= RECIPE
+RECIPE -N- INGREDIENT
+INGREDIENT -M- PREP_RECIPE
+PREP_RECIPE -N- INGREDIENT
+BRANCH -M- STOCKS
+STOCKS -N- INGREDIENT
+
+' ---------------- Suppliers and purchasing ----------------
+entity SUPPLIER {
+  supplier_id <<key>>
+  name
+  city
+  phone
+}
+
+entity PURCHASE_ORDER {
+  po_id <<key>>
+  ordered_at
+  status
+}
+
+entity PO_LINE <<weak>> {
+  "line_no (partial key)" as line_no
+  ordered_qty
+  unit_price
+  received_qty <<derived>>
+}
+
+relationship OFFERS {
+  price
+  lead_time_days
+  is_preferred
+}
+relationship PO_FROM {
+}
+relationship PO_FOR {
+}
+relationship PO_HAS_LINE <<identifying>> {
+}
+relationship PO_BUYS {
+}
+
+SUPPLIER =M= OFFERS
+OFFERS -N- INGREDIENT
+PURCHASE_ORDER =N= PO_FROM
+PO_FROM -1- SUPPLIER
+PURCHASE_ORDER =N= PO_FOR
+PO_FOR -1- BRANCH
+PURCHASE_ORDER =1= PO_HAS_LINE
+PO_HAS_LINE =N= PO_LINE
+PO_LINE =N= PO_BUYS
+PO_BUYS -1- INGREDIENT
+
+' ---------------- Prep batches and the stock ledger ----------------
+entity PREP_BATCH {
+  batch_id <<key>>
+  batches
+  status
+  planned_at
+  completed_at
+}
+
+entity STOCK_MOVEMENT {
+  movement_id <<key>>
+  kind
+  quantity
+  moved_at
+}
+
+relationship PREP_AT {
+}
+relationship PRODUCES {
+}
+relationship MOVES_AT {
+}
+relationship MOVES_ITEM {
+}
+relationship RECEIPT_OF {
+}
+relationship USAGE_FOR {
+}
+relationship PREP_MOVE {
+}
+
+PREP_BATCH =N= PREP_AT
+PREP_AT -1- BRANCH
+PREP_BATCH =N= PRODUCES
+PRODUCES -1- INGREDIENT
+STOCK_MOVEMENT =N= MOVES_AT
+MOVES_AT -1- BRANCH
+STOCK_MOVEMENT =N= MOVES_ITEM
+MOVES_ITEM -1- INGREDIENT
+STOCK_MOVEMENT -N- RECEIPT_OF
+RECEIPT_OF -1- PO_LINE
+STOCK_MOVEMENT -N- PREP_MOVE
+PREP_MOVE -1- PREP_BATCH
+
+' ---------------- Orders, payments, delivery ----------------
+entity CAMPAIGN {
+  campaign_id <<key>>
+  code
+  kind
+  percent_off
+  min_subtotal
+  valid_from
+  valid_to
+  max_uses
+}
+
+entity CUSTOMER_ORDER {
+  order_id <<key>>
+  status
+  created_at
+  placed_at
+  promised_at
+  delivery_fee
+  discount
+  subtotal <<derived>>
+  total <<derived>>
+}
+
+entity ORDER_LINE <<weak>> {
+  "line_no (partial key)" as line_no
+  quantity
+  unit_price
+}
+
+entity PAYMENT {
+  payment_id <<key>>
+  method
+  amount
+  paid_at
+}
+
+entity REFUND {
+  refund_id <<key>>
+  amount
+  refunded_at
+  reason
+}
+
+entity REVIEW {
+  review_id <<key>>
+  rating
+  comment
+  created_at
+}
+
+relationship PLACED_BY {
+}
+relationship ORDERED_AT {
+}
+relationship DELIVER_TO {
+}
+relationship USES {
+}
+relationship ORDER_HAS_LINE <<identifying>> {
+}
+relationship LINE_ITEM {
+}
+relationship PAYS {
+}
+relationship REFUNDS {
+}
+relationship DELIVERS {
+  dispatched_at
+  delivered_at
+}
+relationship REVIEWS {
+}
+
+CUSTOMER_ORDER =N= PLACED_BY
+PLACED_BY -1- CUSTOMER
+CUSTOMER_ORDER =N= ORDERED_AT
+ORDERED_AT -1- BRANCH
+CUSTOMER_ORDER =N= DELIVER_TO
+DELIVER_TO -1- CUSTOMER_ADDRESS
+CUSTOMER_ORDER -N- USES
+USES -1- CAMPAIGN
+CUSTOMER_ORDER -1- ORDER_HAS_LINE
+ORDER_HAS_LINE =N= ORDER_LINE
+ORDER_LINE =N= LINE_ITEM
+LINE_ITEM -1- MENU_ITEM
+PAYMENT =N= PAYS
+PAYS -1- CUSTOMER_ORDER
+REFUND =N= REFUNDS
+REFUNDS -1- PAYMENT
+COURIER -1- DELIVERS
+DELIVERS -N- CUSTOMER_ORDER
+REVIEW =1= REVIEWS
+REVIEWS -1- CUSTOMER_ORDER
+STOCK_MOVEMENT -N- USAGE_FOR
+USAGE_FOR -1- CUSTOMER_ORDER
+
+' ---------------- Audit ----------------
+entity AUDIT_LOG {
+  log_id <<key>>
+  table_name
+  row_key
+  old_values
+  new_values
+  changed_by
+  changed_at
+}
+
+@endchen
