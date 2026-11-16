@@ -44,6 +44,9 @@ the report.
 
 - `docs/requirements.md` — actors, tasks, assumptions
 - `docs/normalization.md` — Part B2 and B3
+- `normalization/b2_lossless_check.sql` — lossless-join check for B2 on sample data
+  (temporary tables, rolled back):
+  `psql -X -v ON_ERROR_STOP=1 -d cmpe351_food -f normalization/b2_lossless_check.sql`
 - `docs/ER.pdf` — ER diagram
 - `docs/REPORT.pdf` — final report
 

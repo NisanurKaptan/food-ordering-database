@@ -204,6 +204,109 @@ The relation names are working names for this exercise. In the final schema
 
 ### 4. Lossless join and dependency preservation
 
+#### 4.1 Lossless join: argument with the common attributes
+
+A decomposition of a relation into R₁ and R₂ is lossless if the common
+attributes R₁ ∩ R₂ functionally determine R₁ or R₂, that is, if the attribute
+the two parts are joined on is a key of at least one of them. Then each row of
+the other part matches exactly one row, and the join cannot create spurious rows.
+
+Every split made in step 3 is binary and passes this test:
+
+| Split | Parts | Common attributes | Holds because | Key of |
+| --- | --- | --- | --- | --- |
+| 2NF (a) | R → orders₁ · rest | `order_no` | F1 (with F2–F5) | orders₁ |
+| 2NF (b) | rest → item · order_line | `item_code` | F6 | item |
+| 3NF (a) | orders₁ → customer · rest | `customer_no` | F2 | customer |
+| 3NF (b) | rest → branch · rest | `branch_code` | F3 | branch |
+| 3NF (c) | rest → courier · rest | `courier_id` | F4 | courier |
+| 3NF (d) | rest → district_fee · orders | `branch_code, delivery_district` | F5 | district_fee |
+| 1NF | phones → customer_phone | `customer_no` | — | see below |
+
+Since each step is lossless, the whole sequence is lossless. The 1NF step is not
+a projection but a change of representation: each phone list is split into rows
+of `customer_phone`, and the list can be rebuilt by aggregating those rows per
+`customer_no`.
+
+In the schema, each common attribute is a foreign key that references the
+primary key of the other relation, so the database itself guarantees the
+"exactly one match" that the argument relies on.
+
+#### 4.2 Lossless join: check on sample data
+
+`normalization/b2_lossless_check.sql` runs the check on a 9-row sample of the
+old spreadsheet, in temporary tables inside a transaction that is rolled back.
+The sample is chosen to exercise the risky cases: a customer with two phone
+numbers, the district Üsküdar served by two branches with different fees
+(35.00 from KDK, 45.00 from BJK), and items sold at an old price and later at a
+new menu price.
+
+The script:
+
+1. checks that the sample satisfies F1–F7,
+2. builds the eight relations as `SELECT DISTINCT` projections of R,
+3. joins them back on their common attributes, and
+4. compares the result with R in both directions with `EXCEPT ALL`, which also
+   counts duplicates, so a row that comes back twice is caught as well.
+
+```sql
+SELECT 'R minus join (rows lost)' AS direction, count(*) AS row_count
+FROM (SELECT * FROM r EXCEPT ALL SELECT * FROM r_joined) x
+UNION ALL
+SELECT 'join minus R (spurious rows)', count(*)
+FROM (SELECT * FROM r_joined EXCEPT ALL SELECT * FROM r) x;
+```
+
+Results (PostgreSQL 17.11):
+
+| Check | Result |
+| --- | --- |
+| Rows violating F1–F7 in the sample | 0 for each FD |
+| Rows per relation | r 9, customer_phone 5, customer 3, branch 2, courier 2, district_fee 4, orders 5, item 4, order_line 9 |
+| R EXCEPT ALL join (rows lost) | **0** |
+| join EXCEPT ALL R (spurious rows) | **0** |
+| Customers whose phone set changed after the 1NF split | **0** |
+
+Both directions are empty, so on this sample the join of the decomposition
+returns exactly R.
+
+**Contrast: a lossy design.** The same script also joins with a fee table that
+forgets the branch, `(delivery_district, delivery_fee)`, so it must be joined on
+`delivery_district` alone, which is not a key of either side. Every order line
+delivered to Üsküdar then matches both fees:
+
+| Check | Result |
+| --- | --- |
+| R EXCEPT ALL join (rows lost) | 0 |
+| join EXCEPT ALL R (spurious rows) | **4** |
+
+The four extra rows are the four Üsküdar order lines, each returned once with
+the wrong branch's fee. A lossy join loses information by adding rows, not by
+dropping them: after the join one can no longer tell which fee was real. This is
+why F5 needs `branch_code` on its left side and why `district_fee` keeps both
+attributes as its key.
+
+#### 4.3 Dependency preservation
+
+A decomposition preserves dependencies if the FDs that can be checked inside the
+individual relations together imply all of F. Here every FD lies entirely inside
+one relation, so each can be enforced by that relation's primary key alone,
+without a join:
+
+| FD | Relation that contains it | Enforced by |
+| --- | --- | --- |
+| F1 `order_no → order_time, branch_code, customer_no, delivery_district, courier_id` | orders | PK `order_no` |
+| F2 `customer_no → customer_name` | customer | PK `customer_no` |
+| F3 `branch_code → branch_name` | branch | PK `branch_code` |
+| F4 `courier_id → courier_name` | courier | PK `courier_id` |
+| F5 `branch_code, delivery_district → delivery_fee` | district_fee | PK `(branch_code, delivery_district)` |
+| F6 `item_code → item_name, menu_price` | item | PK `item_code` |
+| F7 `order_no, item_code → unit_price, quantity` | order_line | PK `(order_no, item_code)` |
+
+The union of the projected FDs is F itself, so its closure equals F⁺ and the
+decomposition is **dependency-preserving**. Together with 4.1 and 4.2, the
+decomposition of `legacy_orders` is lossless, dependency-preserving and in BCNF.
+
 ### 5. Extra question (menu_price vs unit_price, stored delivery fee)
 
 ## B3. A 3NF-but-not-BCNF case (zone_courier)
