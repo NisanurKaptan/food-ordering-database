@@ -1,0 +1,52 @@
+Scenario: S3 — Food Ordering
+
+# CMPE 351 · Project 03 — Lezzet Durağı (schema `food`)
+
+PostgreSQL database for a restaurant chain: menu, recipes, ingredient stock,
+orders, couriers and wallets.
+
+## Requirements
+
+- PostgreSQL 16 or 17 (`psql` on the `PATH`)
+- A role that can create databases and roles (the default local superuser is fine)
+
+## Build
+
+`build.sh` creates everything in an empty database. It stops at the first error.
+
+```bash
+./build.sh                 # uses database cmpe351_food
+./build.sh my_database     # or any other database name
+```
+
+## Tests
+
+```bash
+psql -v ON_ERROR_STOP=1 -d cmpe351_food -f sql/20_tests.sql
+psql -v ON_ERROR_STOP=1 -d cmpe351_food -f sql/21_security_tests.sql
+```
+
+## Performance data
+
+Kept out of the main build so the build stays fast.
+
+```bash
+psql -v ON_ERROR_STOP=1 -d cmpe351_food -f perf/generate_perf_data.sql
+```
+
+## Concurrency experiments
+
+Each experiment uses two `psql` sessions. Run `concurrency/g2_N_session_a.sql` and
+`concurrency/g2_N_session_b.sql` step by step in two terminals, as described in
+the report.
+
+## Documents
+
+- `docs/requirements.md` — actors, tasks, assumptions
+- `docs/normalization.md` — Part B2 and B3
+- `docs/ER.pdf` — ER diagram
+- `docs/REPORT.pdf` — final report
+
+## Demo video
+
+TODO (final submission)
