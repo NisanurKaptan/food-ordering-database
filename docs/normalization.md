@@ -499,28 +499,48 @@ blocks until the courier's zone rows are reassigned.
 
 ```sql
 CREATE TABLE courier (
-  courier_id  text PRIMARY KEY,
+  courier_id  text NOT NULL,
   branch_code text NOT NULL,
-  UNIQUE (courier_id, branch_code)          -- target of the composite FK
+  CONSTRAINT courier_pk            PRIMARY KEY (courier_id),
+  CONSTRAINT courier_branch_unique UNIQUE (courier_id, branch_code)  -- target of the composite FK
 );
 
 CREATE TABLE zone_courier (
   district    text NOT NULL,
   branch_code text NOT NULL,
   courier_id  text NOT NULL,
-  PRIMARY KEY (district, branch_code),      -- G1 and candidate key 1
-  UNIQUE (district, courier_id),            -- candidate key 2
-  FOREIGN KEY (courier_id, branch_code) REFERENCES courier (courier_id, branch_code)  -- G2
+  CONSTRAINT zc_g1_pk       PRIMARY KEY (district, branch_code),     -- G1, candidate key 1
+  CONSTRAINT zc_key2_unique UNIQUE (district, courier_id),           -- candidate key 2
+  CONSTRAINT zc_g2_fk       FOREIGN KEY (courier_id, branch_code)
+                            REFERENCES courier (courier_id, branch_code)  -- G2
 );
 ```
 
-Test results from the script (PostgreSQL 17.11):
+Test results from the script (PostgreSQL 17.11). Each test checks the **name**
+of the constraint that rejected the row, so a test cannot pass because some
+other constraint happened to fire. Each test also undoes its own insert, so the
+result does not depend on the order of the tests (checked by running them in a
+different order).
 
-| Insert | Breaks | Result |
-| --- | --- | --- |
-| `(Moda, KDK, K09)`: a second KDK courier for Moda | G1 | rejected, `unique_violation` → **PASS** |
-| `(Beyoğlu, BJK, K07)`: K07 listed under BJK, but K07 works for KDK | G2 | rejected, `foreign_key_violation` → **PASS** |
-| `(Moda, BJK, K12)`: BJK also serves Moda with its own courier | nothing | accepted → **PASS** |
+| Insert | Breaks | Expected | Result |
+| --- | --- | --- | --- |
+| `(Moda, KDK, K09)`: a second KDK courier for Moda | G1 | `zc_g1_pk` | rejected by `zc_g1_pk` → **PASS** |
+| `(Beyoğlu, BJK, K07)`: K07 listed under BJK, but K07 works for KDK | G2 | `zc_g2_fk` | rejected by `zc_g2_fk` → **PASS** |
+| `(Moda, BJK, K12)`: BJK also serves Moda with its own courier | nothing | accepted | accepted → **PASS** |
+| `(Moda, BJK, K07)`: `(Moda, K07)` already exists **and** K07 is not a BJK courier | key 2 and G2 | `zc_key2_unique` | rejected by `zc_key2_unique` → **PASS** |
+
+The last row breaks two rules at once, and only one is reported. PostgreSQL
+checks unique and primary-key indexes while it inserts the row, and checks
+foreign keys afterwards, so the unique constraint wins. A first version of the
+G2 test used exactly this row and was stopped by the wrong constraint; the G2
+test therefore uses a district that K07 does not cover yet, so that only the
+foreign key can reject it.
+
+`zc_key2_unique` is declared because Part C requires every candidate key to be
+`UNIQUE`. In this design it never fires on its own: a repeated
+`(district, courier_id)` with a valid FK implies the same branch, so the primary
+key `(district, branch_code)` is repeated too. It only fires first when the row
+breaks the FK as well, as in the last test.
 
 The `UNIQUE (courier_id, branch_code)` on `courier` looks redundant, because
 `courier_id` is already the primary key. It is needed because PostgreSQL only

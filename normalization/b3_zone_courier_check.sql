@@ -11,7 +11,7 @@
 --
 -- Expected output:
 --   section 1: the BCNF tables accept a second KDK courier for Moda; 1 violating group
---   section 2: PASS for both rejected inserts and PASS for the valid insert
+--   section 2: PASS for every test; each rejection names the constraint that fired
 
 BEGIN;
 
@@ -42,7 +42,7 @@ INSERT INTO district_courier VALUES
 -- so the database accepts it.
 INSERT INTO district_courier VALUES ('Moda','K09');
 
-\echo '== 1. BCNF tables: (district, branch) pairs with more than one courier (FD1 broken)'
+\echo '== 1. BCNF tables: (district, branch) pairs with more than one courier (G1 broken)'
 SELECT d.district, c.branch_code, string_agg(d.courier_id, ', ' ORDER BY d.courier_id) AS couriers
 FROM district_courier d
 JOIN courier_branch c USING (courier_id)
@@ -51,54 +51,68 @@ HAVING count(*) > 1;
 
 -- ---------------------------------------------------------------------------
 -- 2. Chosen design: keep the 3NF table and enforce both FDs with constraints.
---    FD1 district, branch_code -> courier_id : PRIMARY KEY (district, branch_code)
---    FD2 courier_id -> branch_code           : composite FK (courier_id, branch_code)
---                                              to the courier table, where
---                                              courier_id is the key
+--    Every constraint has an explicit name, so a test can check that the row was
+--    rejected by the constraint it targets and not by another one.
 -- ---------------------------------------------------------------------------
 CREATE TEMP TABLE courier (
-  courier_id  text PRIMARY KEY,
+  courier_id  text NOT NULL,
   branch_code text NOT NULL,
-  UNIQUE (courier_id, branch_code)          -- target of the composite FK
+  CONSTRAINT courier_pk            PRIMARY KEY (courier_id),
+  CONSTRAINT courier_branch_unique UNIQUE (courier_id, branch_code)  -- target of the composite FK
 );
 
 CREATE TEMP TABLE zone_courier (
   district    text NOT NULL,
   branch_code text NOT NULL,
   courier_id  text NOT NULL,
-  PRIMARY KEY (district, branch_code),      -- FD1, candidate key 1
-  UNIQUE (district, courier_id),            -- candidate key 2
-  FOREIGN KEY (courier_id, branch_code) REFERENCES courier (courier_id, branch_code)  -- FD2
+  CONSTRAINT zc_g1_pk       PRIMARY KEY (district, branch_code),     -- G1, candidate key 1
+  CONSTRAINT zc_key2_unique UNIQUE (district, courier_id),           -- candidate key 2
+  CONSTRAINT zc_g2_fk       FOREIGN KEY (courier_id, branch_code)
+                            REFERENCES courier (courier_id, branch_code)  -- G2
 );
 
 INSERT INTO courier VALUES ('K07','KDK'), ('K09','KDK'), ('K12','BJK');
 INSERT INTO zone_courier VALUES
   ('Moda','KDK','K07'), ('Üsküdar','KDK','K09'), ('Üsküdar','BJK','K12'), ('Ortaköy','BJK','K12');
 
+-- Tries one insert and prints PASS only if it is rejected by the expected
+-- constraint (or accepted, when expected_constraint is NULL).
+-- Every test is independent: the inner block is a savepoint, and an accepted row
+-- is undone too (by raising 'undo'), so no test sees rows from an earlier one.
+CREATE FUNCTION pg_temp.expect(test_name text, v_district text, v_branch text,
+                               v_courier text, expected_constraint text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  fired text;
+BEGIN
+  BEGIN
+    INSERT INTO zone_courier VALUES (v_district, v_branch, v_courier);
+    RAISE EXCEPTION 'undo' USING ERRCODE = 'P0001';   -- accepted: roll it back
+  EXCEPTION
+    WHEN unique_violation OR foreign_key_violation THEN
+      GET STACKED DIAGNOSTICS fired = CONSTRAINT_NAME;
+    WHEN raise_exception THEN
+      fired := NULL;                                  -- the row was accepted
+  END;
+
+  IF fired IS NOT DISTINCT FROM expected_constraint THEN
+    RAISE NOTICE 'PASS %: (%, %, %) %', test_name, v_district, v_branch, v_courier,
+      coalesce('rejected by ' || fired, 'accepted');
+  ELSE
+    RAISE NOTICE 'FAIL %: (%, %, %) expected %, got %', test_name, v_district, v_branch,
+      v_courier, coalesce(expected_constraint, 'accepted'), coalesce(fired, 'accepted');
+  END IF;
+END $$;
+
 \echo '== 2. Chosen design: constraint tests'
-DO $$
-BEGIN
-  INSERT INTO zone_courier VALUES ('Moda','KDK','K09');   -- second KDK courier for Moda
-  RAISE NOTICE 'FAIL FD1: second courier for (Moda, KDK) was accepted';
-EXCEPTION WHEN unique_violation THEN
-  RAISE NOTICE 'PASS FD1: second courier for (Moda, KDK) rejected';
-END $$;
+-- Each of the first three rows breaks exactly one rule.
+SELECT pg_temp.expect('G1',    'Moda',    'KDK', 'K09', 'zc_g1_pk');  -- second KDK courier for Moda
+SELECT pg_temp.expect('G2',    'Beyoğlu', 'BJK', 'K07', 'zc_g2_fk');  -- K07 works for KDK, not BJK
+SELECT pg_temp.expect('valid', 'Moda',    'BJK', 'K12', NULL);        -- BJK also serves Moda
 
-DO $$
-BEGIN
-  -- A district K07 does not cover yet, so only FD2 can stop this row.
-  INSERT INTO zone_courier VALUES ('Beyoğlu','BJK','K07'); -- K07 works for KDK, not BJK
-  RAISE NOTICE 'FAIL FD2: K07 listed under the wrong branch was accepted';
-EXCEPTION WHEN foreign_key_violation THEN
-  RAISE NOTICE 'PASS FD2: (Beyoğlu, BJK, K07) rejected, K07 works for KDK';
-END $$;
-
-DO $$
-BEGIN
-  INSERT INTO zone_courier VALUES ('Moda','BJK','K12');   -- BJK also serves Moda, with its own courier
-  RAISE NOTICE 'PASS valid: (Moda, BJK, K12) accepted';
-EXCEPTION WHEN others THEN
-  RAISE NOTICE 'FAIL valid: (Moda, BJK, K12) rejected: %', SQLERRM;
-END $$;
+-- This row breaks two rules at once: (Moda, K07) already exists AND K07 is not
+-- a BJK courier. PostgreSQL checks unique indexes while it inserts the row and
+-- checks foreign keys afterwards, so the unique constraint is reported, not the FK.
+SELECT pg_temp.expect('order', 'Moda',    'BJK', 'K07', 'zc_key2_unique');
 
 ROLLBACK;
