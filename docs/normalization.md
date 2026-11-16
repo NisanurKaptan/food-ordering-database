@@ -310,4 +310,84 @@ decomposition of `legacy_orders` is lossless, dependency-preserving and in BCNF.
 
 ### 5. Extra question (menu_price vs unit_price, stored delivery fee)
 
+> Explain why menu_price and unit_price are different attributes, and why the
+> new design stores the delivery fee charged on each order instead of looking it
+> up with branch_code, delivery_district → delivery_fee (link to BR4).
+
+**Short answer:** each pair describes two different facts. `menu_price` and the
+fee table say what an item or a delivery costs *now*. `unit_price` and the
+stored fee say what *this* order was actually charged. BR4 requires the second
+fact to stay fixed after the first one changes.
+
+#### 5.1 menu_price vs unit_price
+
+The two attributes are determined by different keys, which already shows that
+they are different facts:
+
+| Attribute | Determined by | Meaning | Changes when |
+| --- | --- | --- | --- |
+| `menu_price` | F6 `item_code → menu_price` | the current price on the menu | the restaurant reprices the item |
+| `unit_price` | F7 `order_no, item_code → unit_price` | the price charged on one order line | never, once the order is placed |
+
+If `unit_price` were derivable from the item, `item_code → unit_price` would
+hold. It does not: in the sample, Lahmacun (LHM) is sold at 60.00 on order 1001
+and at 65.00 on order 1004, while its `menu_price` is 65.00. Storing
+`unit_price` on the order line is therefore not redundancy and not a
+normalization error; removing it would lose information.
+
+What would go wrong without it, if every order read the price from the menu:
+
+- After the price of Lahmacun rises from 60.00 to 65.00, order 1001 would
+  suddenly be worth 2 × 65.00 instead of the 2 × 60.00 the customer paid.
+- The stored order total and the payments would no longer match the lines,
+  which breaks BR9 (total = lines − discount + fee, plus VAT; payments never
+  exceed the total) and the consistency check of query 8.
+- Monthly sales reports for the past would change every time the menu changes.
+
+BR4 forbids exactly this: *"An order line stores the unit price at the time of
+ordering, and the order stores the delivery fee it was charged. Changing a menu
+price or a branch's delivery fee later never changes old orders."* In the schema,
+the line-price trigger fills `unit_price` from the current `menu_price` when a
+line is inserted without a price, and afterwards the two evolve independently.
+
+#### 5.2 Storing the delivery fee charged on each order
+
+The legacy export contains F5 `branch_code, delivery_district → delivery_fee`,
+and the BCNF decomposition in step 3 moved it into `district_fee`. Looking the
+fee up from there is correct only as long as the fee never changes. F5 is true
+for one point in time: it describes the current tariff, not history.
+
+Example: if the Kadıköy branch raises the fee for Moda from 25.00 to 30.00, a
+lookup would make orders 1001 and 1005, which were charged 25.00, show 30.00.
+Their totals, and with them BR9 and every past report, would change.
+
+The new design therefore keeps two different attributes, as in 5.1:
+
+| Attribute | Lives in | Determined by | Meaning |
+| --- | --- | --- | --- |
+| current fee | the branch–district tariff table | `branch_code, delivery_district → fee` | what a new order to that district will be charged |
+| fee charged | the order (`food.customer_order`) | `order_no → delivery_fee` | what this order was charged |
+
+This does not break BCNF in the order table. The only FD with
+`delivery_fee` on its right side there is `order_no → delivery_fee`, whose left
+side is the key. `branch_code, delivery_district → delivery_fee` does **not**
+hold for the charged fee over time: two orders from the same branch to the same
+district placed before and after a price change have different fees. So the
+stored fee is a separate historical fact, not a copy that a join could replace.
+
+An alternative would be a fee history with validity periods
+(`branch_code, delivery_district, valid_from → fee`) and a lookup by
+`order_time`. It also keeps history, but every total would need a range join,
+a wrong or overlapping period would silently change old totals, and BR4 asks
+explicitly that the order *stores* the fee it was charged. Storing the fee is
+simpler and is what BR4 requires.
+
+#### 5.3 Lesson for the design
+
+The FDs of the legacy export describe a snapshot: a world in which prices never
+change. In a system that keeps history, a price has two roles: the current
+price (an attribute of the item or tariff) and the agreed price (an attribute of
+the transaction). Normalization keeps the current price in one place; BR4 keeps
+the agreed price on the transaction. Both decisions are correct at the same time.
+
 ## B3. A 3NF-but-not-BCNF case (zone_courier)
