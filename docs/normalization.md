@@ -234,9 +234,10 @@ primary key of the other relation, so the database itself guarantees the
 
 #### 4.2 Lossless join: check on sample data
 
-`normalization/b2_lossless_check.sql` runs the check on a 9-row sample of the
-old spreadsheet, in temporary tables inside a transaction that is rolled back.
-The sample is chosen to exercise the risky cases: a customer with two phone
+`normalization/b2_lossless_check.sql` runs the check on a constructed 9-row
+sample in the shape of the old spreadsheet (the scenario gives the columns and
+FDs but no rows), in temporary tables inside a transaction that is rolled back.
+The rows are chosen to exercise the risky cases: a customer with two phone
 numbers, the district Üsküdar served by two branches with different fees
 (35.00 from KDK, 45.00 from BJK), and items sold at an old price and later at a
 new menu price.

@@ -13,7 +13,8 @@
 BEGIN;
 
 -- ---------------------------------------------------------------------------
--- Sample of the old spreadsheet. Chosen so that:
+-- Constructed sample in the shape of the old spreadsheet (the scenario gives
+-- only its columns and FDs, no rows). Rows are chosen so that:
 --   * one customer has two phone numbers (1NF),
 --   * the district Üsküdar is served by two branches with different fees (F5),
 --   * an item was sold at an old price and later at a new menu price (F6 vs F7).
