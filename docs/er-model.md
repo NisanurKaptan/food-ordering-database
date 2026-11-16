@@ -134,5 +134,12 @@ of the keys into procedural code.
 - **DELIVER_TO.** The address of an order must belong to the customer who placed
   it. The ER diagram cannot express this; in the schema, the order references
   `(customer_id, address_no)` with one composite foreign key, which enforces it.
+- **One phone per customer.** The legacy export stored several phone numbers
+  per customer, and Part B2 normalizes them into `customer_phone`. The new
+  system keeps a single contact phone: the scenario names `customer.phone` as
+  one confidential column (BR12), and an order needs only one number to call.
+  When legacy data is migrated, the first number of each list becomes
+  `customer.phone`. A multivalued phone (a separate `customer_phone` table)
+  would also be correct, but would make the confidential data span two tables.
 - **B3 (`zone_courier`)** is a normalization exercise and is not part of the
   model; delivery responsibility is decided per order by the dispatcher.

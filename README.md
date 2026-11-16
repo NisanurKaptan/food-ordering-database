@@ -5,6 +5,15 @@ Scenario: S3 — Food Ordering
 PostgreSQL database for a restaurant chain: menu, recipes, ingredient stock,
 orders, couriers and wallets.
 
+## Milestone 1 deliverables (tag `m1`)
+
+| Deliverable | File |
+| --- | --- |
+| Requirements document (actors, tasks, assumptions) | `docs/requirements.md` |
+| ER diagram v1 | `docs/ER.pdf` (model notes: `docs/er-model.md`) |
+| Part B2 — normalizing the legacy export | `docs/normalization.md` §B2, check script `normalization/b2_lossless_check.sql` |
+| Part B3 — 3NF-but-not-BCNF case | `docs/normalization.md` §B3, check script `normalization/b3_zone_courier_check.sql` |
+
 ## Requirements
 
 - PostgreSQL 16 or 17 (`psql` on the `PATH`)

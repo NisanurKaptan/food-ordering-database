@@ -198,9 +198,14 @@ Every attribute of the original 16 appears in at least one relation
 inside one relation. Step 4 uses this to show that the decomposition is
 lossless and dependency-preserving.
 
-The relation names are working names for this exercise. In the final schema
-`orders` becomes `food.customer_order`, `item` becomes `food.menu_item` and
-`order_line` becomes `food.order_line`.
+The relation names are working names for this exercise. In the ER model and the
+final schema, `orders` becomes `food.customer_order`, `item` becomes
+`food.menu_item`, `order_line` becomes `food.order_line`, and `district_fee`
+becomes the weak entity DELIVERY_ZONE of a branch (the current fee tariff;
+see step 5 for why each order also stores the fee it was charged).
+`customer_phone` describes how the legacy phone lists are normalized; the new
+system keeps one contact phone per customer (`customer.phone`, the column BR12
+names), as explained in `docs/er-model.md`.
 
 ### 4. Lossless join and dependency preservation
 
