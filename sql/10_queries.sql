@@ -353,3 +353,242 @@ SELECT c.code,
   LEFT JOIN uses u ON u.campaign_id = c.campaign_id
  WHERE coalesce(u.used, 0) > 0.8 * c.max_uses
  ORDER BY used_pct DESC, c.code;
+
+-- ---------------------------------------------------------------------------
+-- Q13. Average minutes from placing to delivery per branch per quarter.
+--      Expected rows: 16 (4 branches x 4 quarters).
+--
+--      Only DELIVERED orders have both times. The quarter is taken in
+--      Europe/Istanbul time, like the months in Q4.
+-- ---------------------------------------------------------------------------
+SELECT b.code                                                            AS branch_code,
+       to_char(o.placed_at AT TIME ZONE 'Europe/Istanbul', 'YYYY-"Q"Q')  AS quarter,
+       count(*)                                                          AS delivered_orders,
+       round(avg(extract(epoch FROM o.delivered_at - o.placed_at) / 60), 1) AS avg_minutes
+  FROM customer_order o
+  JOIN branch b ON b.branch_id = o.branch_id
+ WHERE o.status = 'DELIVERED'
+ GROUP BY b.code, quarter
+ ORDER BY b.code, quarter;
+
+-- ---------------------------------------------------------------------------
+-- Q14. Suppliers that can supply all ingredients of a given menu item
+--      (relational division with NOT EXISTS ... NOT EXISTS).
+--      Given item: YAY (Yayla Çorbası, 6 ingredients).
+--      Expected rows: 1 (Toptan Gıda Pazarı).
+--
+--      Read the double negation as: keep a supplier if there is NO ingredient
+--      of the item that the supplier does NOT offer.
+--      Two edge cases: an item whose recipe contains a kitchen-made ingredient
+--      (e.g. KOFTE-MIX in KFT) returns no supplier, because nobody sells that
+--      ingredient; an item with no recipe lines would return EVERY supplier,
+--      because "no ingredient is missing" is then trivially true.
+--      To ask about another item, change the code in the first CTE.
+-- ---------------------------------------------------------------------------
+WITH given_item AS (
+  SELECT menu_item_id FROM menu_item WHERE code = 'YAY'
+)
+SELECT s.supplier_id, s.name, s.city
+  FROM supplier s
+ WHERE NOT EXISTS (
+         SELECT 1
+           FROM recipe_line r
+           JOIN given_item g ON g.menu_item_id = r.menu_item_id
+          WHERE NOT EXISTS (
+                  SELECT 1
+                    FROM supplier_offer o
+                   WHERE o.supplier_id   = s.supplier_id
+                     AND o.ingredient_id = r.ingredient_id))
+ ORDER BY s.name;
+
+-- ---------------------------------------------------------------------------
+-- Q15. Cities that have customer addresses but no branch, and cities that have
+--      both (EXCEPT and INTERSECT).
+--      Expected rows: 9 (6 cities with addresses only, 3 with both).
+--
+--      EXCEPT and INTERSECT work on sets: duplicates disappear, so each city
+--      appears once although many addresses share it. (EXCEPT ALL and
+--      INTERSECT ALL would count duplicates.) The two answers are labelled and
+--      put together with UNION ALL, which keeps it one SELECT statement.
+-- ---------------------------------------------------------------------------
+SELECT city, 'addresses, no branch' AS coverage
+  FROM (SELECT city FROM customer_address
+        EXCEPT
+        SELECT city FROM branch) AS no_branch
+UNION ALL
+SELECT city, 'addresses and branch'
+  FROM (SELECT city FROM customer_address
+        INTERSECT
+        SELECT city FROM branch) AS both_kinds
+ ORDER BY coverage, city;
+
+-- ---------------------------------------------------------------------------
+-- Q16. Ingredient stock value per branch (on hand x last purchase price), with
+--      a grand total row (ROLLUP).
+--      Expected rows: 5 (4 branches + the total).
+--
+--      Price of an ingredient in a branch, first one found:
+--        1. the price of its latest received purchase in that branch,
+--        2. the price of its latest received purchase in any branch,
+--        3. its preferred supplier's price (spices whose opening stock lasted
+--           the whole year, and PIDE-DOUGH and SYRUP, which the kitchen makes).
+--      The five ingredients that are only made in the kitchen have no
+--      purchase price at all; they are counted as unvalued, not as 0.
+--      GROUPING(b.code) is 1 on the row that ROLLUP adds for the total.
+-- ---------------------------------------------------------------------------
+WITH received AS (
+  SELECT p.branch_id, l.ingredient_id, l.unit_price, p.ordered_at, p.po_id
+    FROM po_line l
+    JOIN purchase_order p ON p.po_id = l.po_id
+   WHERE l.received_qty > 0
+),
+last_in_branch AS (
+  SELECT DISTINCT ON (branch_id, ingredient_id) branch_id, ingredient_id, unit_price
+    FROM received
+   ORDER BY branch_id, ingredient_id, ordered_at DESC, po_id DESC
+),
+last_anywhere AS (
+  SELECT DISTINCT ON (ingredient_id) ingredient_id, unit_price
+    FROM received
+   ORDER BY ingredient_id, ordered_at DESC, po_id DESC
+),
+priced AS (
+  SELECT s.branch_id,
+         s.on_hand,
+         coalesce(lb.unit_price, la.unit_price, o.price) AS unit_price
+    FROM branch_stock s
+    LEFT JOIN last_in_branch lb ON lb.branch_id = s.branch_id AND lb.ingredient_id = s.ingredient_id
+    LEFT JOIN last_anywhere  la ON la.ingredient_id = s.ingredient_id
+    LEFT JOIN supplier_offer o  ON o.ingredient_id  = s.ingredient_id AND o.is_preferred
+   WHERE s.on_hand > 0
+)
+SELECT CASE WHEN GROUPING(b.code) = 1 THEN 'ALL BRANCHES' ELSE b.code END AS branch,
+       count(*) FILTER (WHERE p.unit_price IS NOT NULL)   AS valued_items,
+       round(sum(p.on_hand * p.unit_price), 2)            AS stock_value,
+       count(*) FILTER (WHERE p.unit_price IS NULL)       AS unvalued_items
+  FROM priced p
+  JOIN branch b ON b.branch_id = p.branch_id
+ GROUP BY ROLLUP (b.code)
+ ORDER BY GROUPING(b.code), b.code;
+
+-- ---------------------------------------------------------------------------
+-- Q17. Percentage of delivered orders delivered within 30 minutes of being
+--      placed, per month.
+--      Expected rows: 12 (about half of the orders make it in 30 minutes).
+--
+--      count(*) FILTER (WHERE ...) counts only the rows that meet the
+--      condition, so both numbers come from one pass over the month's orders.
+--      100.0 (not 100) makes the division numeric; integer / integer would
+--      truncate to 0.
+-- ---------------------------------------------------------------------------
+SELECT to_char(date_trunc('month', o.placed_at AT TIME ZONE 'Europe/Istanbul'), 'YYYY-MM') AS month,
+       count(*)                                                                    AS delivered_orders,
+       count(*) FILTER (WHERE o.delivered_at - o.placed_at <= interval '30 minutes') AS within_30_min,
+       round(100.0 * count(*) FILTER (WHERE o.delivered_at - o.placed_at <= interval '30 minutes')
+             / count(*), 1)                                                        AS within_30_min_pct
+  FROM customer_order o
+ WHERE o.status = 'DELIVERED'
+ GROUP BY 1
+ ORDER BY 1;
+
+-- ---------------------------------------------------------------------------
+-- Q18. ABC classification of ingredients by consumption value in 2026:
+--      A = top 80 % of value, B = next 15 %, C = the rest.
+--      Expected rows: 56 (every bought ingredient; WALNUT, never used, is C).
+--
+--      Consumption = stock taken out for cooking: ORDER_USAGE and PREP_OUT
+--      movements. Waste is a loss, not consumption. Kitchen-made (prepared)
+--      ingredients are left out: their value is already counted in the
+--      components that PREP_OUT took out, so counting them too would count
+--      the same meat twice. Value = quantity x preferred-supplier price, as
+--      in Q1.
+--      An ingredient's class is decided by the share of all items ranked
+--      BEFORE it: the item that crosses 80 % is still an A item.
+--      ROWS UNBOUNDED PRECEDING makes the running sum go row by row; the
+--      default frame (RANGE) would give tied values the same running sum.
+-- ---------------------------------------------------------------------------
+WITH consumption AS (
+  SELECT i.ingredient_id,
+         i.code,
+         i.name,
+         coalesce(-sum(m.quantity) FILTER (WHERE m.kind IN ('ORDER_USAGE', 'PREP_OUT')
+                                           AND m.moved_at >= timestamptz '2026-01-01 00:00 Europe/Istanbul'
+                                           AND m.moved_at <  timestamptz '2027-01-01 00:00 Europe/Istanbul'), 0) AS qty
+    FROM ingredient i
+    LEFT JOIN stock_movement m ON m.ingredient_id = i.ingredient_id
+   WHERE i.batch_yield IS NULL
+   GROUP BY i.ingredient_id, i.code, i.name
+),
+valued AS (
+  SELECT c.*, c.qty * o.price AS value
+    FROM consumption c
+    JOIN supplier_offer o ON o.ingredient_id = c.ingredient_id AND o.is_preferred
+),
+ranked AS (
+  SELECT v.*,
+         sum(v.value) OVER (ORDER BY v.value DESC, v.code ROWS UNBOUNDED PRECEDING) - v.value AS value_before,
+         sum(v.value) OVER ()                                                                 AS total_value
+    FROM valued v
+)
+SELECT code,
+       name,
+       round(qty, 3)                                  AS consumed_qty,
+       round(value, 2)                                AS consumption_value,
+       round(100 * (value_before + value) / total_value, 1) AS cumulative_pct,
+       CASE WHEN value_before < 0.80 * total_value THEN 'A'
+            WHEN value_before < 0.95 * total_value THEN 'B'
+            ELSE 'C'
+       END                                            AS abc_class
+  FROM ranked
+ ORDER BY value DESC, code;
+
+-- ---------------------------------------------------------------------------
+-- Q19. Wallet history of one customer with the running balance after each
+--      transaction.
+--      Given customer: 83 (Ece Avcı), 20 transactions: top-ups,
+--      payments and two refunds.
+--      Expected rows: 20; the last running balance (895.60) equals
+--      customer.wallet_balance (assumption 10: the balance is the sum of the
+--      wallet's transactions).
+--
+--      The window orders by time and then by txn_id, so two transactions in
+--      the same minute still get a fixed order and the running sum is
+--      deterministic.
+-- ---------------------------------------------------------------------------
+WITH given_customer AS (
+  SELECT 83 AS customer_id
+)
+SELECT w.txn_id,
+       w.created_at,
+       w.kind,
+       w.amount,
+       sum(w.amount) OVER (ORDER BY w.created_at, w.txn_id
+                           ROWS UNBOUNDED PRECEDING) AS running_balance,
+       w.payment_id,
+       w.refund_id
+  FROM wallet_transaction w
+  JOIN given_customer g ON g.customer_id = w.customer_id
+ ORDER BY w.created_at, w.txn_id;
+
+-- ---------------------------------------------------------------------------
+-- Q20. Orders delivered after their promised time, with minutes late and the
+--      courier's total number of late deliveries.
+--      Expected rows: 450 (late orders of all 16 couriers).
+--
+--      The courier's total is a window count over the late orders, so every
+--      row keeps its own minutes late and also shows the courier's total.
+--      Sorted with the couriers who are late most often first.
+-- ---------------------------------------------------------------------------
+SELECT o.order_id,
+       b.code                                                         AS branch_code,
+       e.full_name                                                    AS courier_name,
+       o.promised_at,
+       o.delivered_at,
+       ceil(extract(epoch FROM o.delivered_at - o.promised_at) / 60)::integer AS minutes_late,
+       count(*) OVER (PARTITION BY o.courier_id)                      AS courier_late_deliveries
+  FROM customer_order o
+  JOIN branch b   ON b.branch_id   = o.branch_id
+  JOIN employee e ON e.employee_id = o.courier_id
+ WHERE o.status = 'DELIVERED'
+   AND o.delivered_at > o.promised_at
+ ORDER BY courier_late_deliveries DESC, courier_name, minutes_late DESC, o.order_id;
