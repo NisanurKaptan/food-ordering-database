@@ -980,10 +980,11 @@ for t in sorted(IDENTITY):
     out.append(f"  PERFORM setval(pg_get_serial_sequence('food.{t}', '{ID_COL[t]}'), (SELECT max({ID_COL[t]}) FROM {t}));")
 out.append("END $$;")
 
+# Only this project's tables: a bare ANALYZE also visits the system catalogs,
+# and a role that is not a superuser gets a "permission denied" warning there.
+out.append("\n-- Fresh statistics after the bulk load, so that the checks below get good plans.\n"
+           "ANALYZE " + ", ".join(rows) + ";")
 out.append(r"""
--- Fresh statistics after the bulk load, so that the checks below get good plans.
-ANALYZE;
-
 -- ---------------------------------------------------------------------------
 -- Consistency checks: the build fails if any ledger disagrees with its balance.
 -- ---------------------------------------------------------------------------

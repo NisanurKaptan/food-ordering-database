@@ -17,7 +17,35 @@ orders, couriers and wallets.
 ## Requirements
 
 - PostgreSQL 16 or 17 (`psql` on the `PATH`)
-- A role that can create databases and roles (the default local superuser is fine)
+- A database role to build with (see below)
+
+## Database role
+
+Run the build, the tests and the query scripts as **one** role, the *build
+role*: it creates schema `food` and owns every object in it. The simplest
+choice is the local superuser (the default role of a Homebrew or Postgres.app
+installation, or `postgres` on Linux). To use another role, set `PGUSER`:
+
+```bash
+PGUSER=food_builder ./build.sh
+```
+
+A role that is not a superuser works if it has these privileges (checked on
+PostgreSQL 17 with a `NOSUPERUSER` role; the build ran without errors or
+warnings):
+
+| Step | Privilege the build role needs |
+| --- | --- |
+| `build.sh` when the database does not exist yet | `CREATEDB` (it runs `createdb`) |
+| `build.sh` when the database exists | owner of the database (to create schema `food`) |
+| `sql/00_reset.sql`, `sql/05_security.sql` | `CREATEROLE`: the project roles are cluster-wide and the build drops and creates them (Final) |
+| `sql/20_tests.sql`, `sql/10_queries.sql` | nothing more: the build role owns the tables, and the tests roll back |
+| `sql/21_security_tests.sql` | permission to `SET ROLE` to every project role: a superuser, or membership `WITH SET TRUE` (Final) |
+
+```sql
+-- once, as a superuser
+CREATE ROLE food_builder LOGIN CREATEDB CREATEROLE;
+```
 
 ## Build
 
@@ -44,6 +72,8 @@ carry more than 3 orders and wallets never go below zero. The end of the seed
 checks every ledger against its balance and stops the build if one differs.
 
 ## Tests
+
+Run as the build role (see Database role).
 
 ```bash
 psql -v ON_ERROR_STOP=1 -d cmpe351_food -f sql/20_tests.sql

@@ -92468,7 +92468,7 @@ BEGIN
 END $$;
 
 -- Fresh statistics after the bulk load, so that the checks below get good plans.
-ANALYZE;
+ANALYZE branch, delivery_zone, employee, courier, cook, courier_shift, customer, customer_address, category, menu_item, ingredient, recipe_line, prep_recipe_line, supplier, supplier_offer, branch_stock, purchase_order, po_line, prep_batch, campaign, customer_order, order_line, payment, refund, wallet_transaction, review, stock_movement;
 
 -- ---------------------------------------------------------------------------
 -- Consistency checks: the build fails if any ledger disagrees with its balance.
