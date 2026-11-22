@@ -238,3 +238,118 @@ SELECT o.order_id,
               GROUP BY order_id) l ON l.order_id = o.order_id
  WHERE o.total <> round((coalesce(l.lines_sum, 0) - o.discount + o.delivery_fee) * 1.20, 2)
  ORDER BY o.order_id;
+
+-- ---------------------------------------------------------------------------
+-- Q9. For all PLANNED prep batches together: required quantity per ingredient
+--     and branch vs. available stock, showing only shortages.
+--     Expected rows: 1.
+--
+--     A batch of N needs quantity_per_batch x N of every prep-recipe component
+--     (BR7). The needs of all planned batches of a branch are added up first,
+--     because two batches can draw on the same component (e.g. ADANA-MIX and
+--     LAHMACUN-MIX both use CHILI-FLAKES). A missing stock row counts as 0.
+-- ---------------------------------------------------------------------------
+WITH need AS (
+  SELECT pb.branch_id,
+         r.component_id                     AS ingredient_id,
+         sum(pb.batches * r.quantity_per_batch) AS required
+    FROM prep_batch pb
+    JOIN prep_recipe_line r ON r.prepared_id = pb.ingredient_id
+   WHERE pb.status = 'PLANNED'
+   GROUP BY pb.branch_id, r.component_id
+)
+SELECT b.code                                   AS branch_code,
+       i.code                                   AS ingredient_code,
+       i.unit,
+       n.required,
+       coalesce(s.on_hand - s.reserved, 0)      AS available,
+       n.required - coalesce(s.on_hand - s.reserved, 0) AS shortage
+  FROM need n
+  JOIN branch b     ON b.branch_id     = n.branch_id
+  JOIN ingredient i ON i.ingredient_id = n.ingredient_id
+  LEFT JOIN branch_stock s ON s.branch_id = n.branch_id AND s.ingredient_id = n.ingredient_id
+ WHERE n.required > coalesce(s.on_hand - s.reserved, 0)
+ ORDER BY shortage DESC, b.code, i.code;
+
+-- ---------------------------------------------------------------------------
+-- Q10. For each ingredient, the cheapest supplier and the price difference to
+--      the preferred supplier.
+--      Expected rows: 58 (the ingredients that have supplier offers; the five
+--      prepared ingredients that are only made in the kitchen have none).
+--      On the sample data the preferred offer is the cheapest one for 56 of
+--      them, so only FLOUR and YOGHURT show a difference above 0.
+--
+--      DISTINCT ON keeps the first row per ingredient in the ORDER BY order,
+--      i.e. the lowest price. Unlike RANK in Q5 it always returns one row per
+--      ingredient, so ties need a tie-breaker to stay deterministic: shorter
+--      lead time first, then supplier id.
+-- ---------------------------------------------------------------------------
+WITH cheapest AS (
+  SELECT DISTINCT ON (o.ingredient_id)
+         o.ingredient_id, o.supplier_id, o.price, o.lead_time_days
+    FROM supplier_offer o
+   ORDER BY o.ingredient_id, o.price, o.lead_time_days, o.supplier_id
+)
+SELECT i.code                       AS ingredient_code,
+       i.name                       AS ingredient_name,
+       cs.name                      AS cheapest_supplier,
+       c.price                      AS cheapest_price,
+       ps.name                      AS preferred_supplier,
+       p.price                      AS preferred_price,
+       p.price - c.price            AS price_difference,
+       round(100 * (p.price - c.price) / c.price, 1) AS difference_pct
+  FROM cheapest c
+  JOIN ingredient i  ON i.ingredient_id = c.ingredient_id
+  JOIN supplier cs   ON cs.supplier_id  = c.supplier_id
+  LEFT JOIN supplier_offer p ON p.ingredient_id = c.ingredient_id AND p.is_preferred
+  LEFT JOIN supplier ps      ON ps.supplier_id  = p.supplier_id
+ ORDER BY price_difference DESC NULLS LAST, i.code;
+
+-- ---------------------------------------------------------------------------
+-- Q11. Employees with their manager's name and their branch's headcount
+--      (self-join).
+--      Expected rows: 42 (every employee).
+--
+--      employee is joined to itself: m is the same table in the role of the
+--      manager. LEFT JOIN keeps the four branch managers, whose manager_id is
+--      NULL; an inner join would drop them and return 38 rows. The headcount
+--      is a window count over the branch, so the rows are not collapsed.
+-- ---------------------------------------------------------------------------
+SELECT b.code                                        AS branch_code,
+       e.employee_id,
+       e.full_name,
+       e.kind,
+       m.full_name                                   AS manager_name,
+       count(*) OVER (PARTITION BY e.branch_id)      AS branch_headcount
+  FROM employee e
+  JOIN branch b        ON b.branch_id   = e.branch_id
+  LEFT JOIN employee m ON m.employee_id = e.manager_id
+ ORDER BY b.code, e.kind, e.full_name;
+
+-- ---------------------------------------------------------------------------
+-- Q12. Campaigns that have used more than 80 % of their maximum number of
+--      uses, with the number of uses left.
+--      Expected rows: 2 (SEVGILI15 and YILSONU20, both used up).
+--
+--      A use is an order with the campaign that is not in CART and not
+--      CANCELLED (assumption 8): a cancelled order gives its use back.
+-- ---------------------------------------------------------------------------
+WITH uses AS (
+  SELECT campaign_id, count(*) AS used
+    FROM customer_order
+   WHERE campaign_id IS NOT NULL
+     AND status NOT IN ('CART', 'CANCELLED')
+   GROUP BY campaign_id
+)
+SELECT c.code,
+       c.kind,
+       (c.valid_from AT TIME ZONE 'Europe/Istanbul')::date AS valid_from,
+       (c.valid_to   AT TIME ZONE 'Europe/Istanbul')::date AS valid_to,
+       c.max_uses,
+       coalesce(u.used, 0)                                 AS used,
+       c.max_uses - coalesce(u.used, 0)                    AS uses_left,
+       round(100.0 * coalesce(u.used, 0) / c.max_uses, 1)  AS used_pct
+  FROM campaign c
+  LEFT JOIN uses u ON u.campaign_id = c.campaign_id
+ WHERE coalesce(u.used, 0) > 0.8 * c.max_uses
+ ORDER BY used_pct DESC, c.code;
