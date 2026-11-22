@@ -434,6 +434,17 @@ for _p, _comps in PREP_COMPS.items():
     for _c, _q in _comps:
         BATCH_FLOOR[_c] = BATCH_FLOOR.get(_c, D(0)) + _q * D("1.5")
 
+# Minimum stock of any ingredient: enough for MIN_PORTIONS portions of the
+# menu item that needs the most of it. Without this floor, a rarely used
+# ingredient can stop at a level that is above "a few days of usage" (so no
+# purchase is triggered) but below one portion (so the dish cannot be cooked):
+# e.g. 0.099 kg of potato when Tas Kebabı needs 0.100 kg.
+MIN_PORTIONS = 3
+PORTION_FLOOR = {}
+for _m, _recipe in menu_recipe.items():
+    for _ing, _q in _recipe:
+        PORTION_FLOOR[_ing] = max(PORTION_FLOOR.get(_ing, D(0)), _q * MIN_PORTIONS)
+
 
 def pack(ing, qty):
     """Round a purchase quantity up to a realistic pack size."""
@@ -453,7 +464,7 @@ def pack(ing, qty):
 
 for b in BRANCH_RATE:
     for ing in ing_id:
-        level = q3(usage(b, ing, YEAR_START) * (2 if ing in PREP else 4))
+        level = q3(max(usage(b, ing, YEAR_START) * (2 if ing in PREP else 4), PORTION_FLOOR.get(ing, D(0))))
         rows["branch_stock"].append((branch_id[b], ing_id[ing], level))
 
 # ---------------------------------------------------------------------------
@@ -502,7 +513,8 @@ opening = YEAR_START.replace(hour=6)
 for b in BRANCH_RATE:
     for ing in ing_id:
         days = 3 if ing in PREP else 10
-        qty = usage(b, ing, YEAR_START) * days + (0 if ing in PREP else BATCH_FLOOR.get(ing, 0))
+        qty = (max(usage(b, ing, YEAR_START) * days, PORTION_FLOOR.get(ing, D(0)) * 2)
+               + (0 if ing in PREP else BATCH_FLOOR.get(ing, 0)))
         move(opening, b, ing, pack(ing, qty), "ADJUSTMENT", note="Opening balance")
 
 # Recurring events -------------------------------------------------------------
@@ -728,8 +740,9 @@ def h_po_check(t, b):
             sup = CITY_PRODUCE[BRANCH_CITY[b]]        # fresh produce from the local market
         lead = next(o[2] for o in offers[ing] if o[0] == sup)
         floor = BATCH_FLOOR.get(ing, D(0))
-        target = u * (lead + 7) + floor
-        if on_hand[(b, ing)] + on_order[(b, ing)] < u * (lead + 4) + floor:
+        portions = PORTION_FLOOR.get(ing, D(0))
+        target = max(u * (lead + 7), portions * 2) + floor
+        if on_hand[(b, ing)] + on_order[(b, ing)] < max(u * (lead + 4), portions) + floor:
             qty = pack(ing, target - on_hand[(b, ing)] - on_order[(b, ing)])
             if qty > 0:
                 by_sup.setdefault(sup, []).append((ing, qty))
@@ -780,9 +793,10 @@ def plan_batch(t, b, p, n, complete_at):
 def h_prep_check(t, b):
     for p in PREP:
         u = usage(b, p, t)
-        if available(b, p) >= u * D("1.5"):
+        portions = PORTION_FLOOR.get(p, D(0))
+        if available(b, p) >= max(u * D("1.5"), portions):
             continue
-        n = int(math.ceil((u * 3 - available(b, p)) / PREP_YIELD[p]))
+        n = int(math.ceil((max(u * 3, portions * 2) - available(b, p)) / PREP_YIELD[p]))
         while n > 0 and any(available(b, comp) < q * n for comp, q in PREP_COMPS[p]):
             n -= 1
         if n <= 0:
