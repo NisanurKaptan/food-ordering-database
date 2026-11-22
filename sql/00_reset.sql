@@ -1,6 +1,8 @@
 -- Drops only this project's schema and roles, so build.sh can start from empty.
 -- Other schemas and roles in the cluster are not touched.
 
+SET client_min_messages = warning;   -- hide the long "drop cascades to ..." notice
+
 DROP SCHEMA IF EXISTS food CASCADE;
 
 -- Roles are cluster-wide. A role that still owns objects or holds privileges
