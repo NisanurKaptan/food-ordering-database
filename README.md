@@ -91,8 +91,22 @@ psql -v ON_ERROR_STOP=1 -d cmpe351_food -f perf/generate_perf_data.sql
 ## Concurrency experiments
 
 Each experiment uses two `psql` sessions. Run `concurrency/g2_N_session_a.sql` and
-`concurrency/g2_N_session_b.sql` step by step in two terminals, as described in
-the report.
+`concurrency/g2_N_session_b.sql` step by step in two terminals (steps `A1`, `B2`,
+`A3`, ... in number order), or let the runner do it and print a timeline:
+
+```bash
+concurrency/run_two_sessions.sh concurrency/g2_1_session_a.sql concurrency/g2_1_session_b.sql
+```
+
+Timelines with the real output: `docs/concurrency.md`.
+
+| Experiment | Case | Expected outcome |
+| --- | --- | --- |
+| G2.1a | Two wallet payments (300 + 400 TRY from 500 TRY), read–check–write in READ COMMITTED | Lost update: both succeed, final balance 100.00 |
+| G2.1b | Same with `SELECT … FOR UPDATE` | Second payment waits, reads 200.00, is rejected; balance 200.00 |
+| G2.1c | Same with one `UPDATE … WHERE wallet_balance >= amount` | Second update changes 0 rows and is rejected; balance 200.00 |
+
+The experiment creates its own test customer and deletes it at the end.
 
 ## Documents
 
@@ -107,6 +121,7 @@ the report.
 - `docs/ER.pdf` — ER diagram (Chen notation); source `docs/er/er_v1.puml`,
   text version and modelling decisions in `docs/er-model.md`. Rebuild with:
   `PLANTUML_LIMIT_SIZE=8192 plantuml -tsvg docs/er/er_v1.puml && rsvg-convert -f pdf -o docs/ER.pdf docs/er/er_v1.svg`
+- `docs/concurrency.md` — concurrency experiments: results table and timelines
 - `docs/REPORT.pdf` — final report
 
 ## Demo video
