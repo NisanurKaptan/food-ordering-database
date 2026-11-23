@@ -14,6 +14,65 @@ orders, couriers and wallets.
 | Part B2 — normalizing the legacy export | `docs/normalization.md` §B2, check script `normalization/b2_lossless_check.sql` |
 | Part B3 — 3NF-but-not-BCNF case | `docs/normalization.md` §B3, check script `normalization/b3_zone_courier_check.sql` |
 
+## Milestone 2 deliverables (tag `m2`)
+
+| Deliverable | File |
+| --- | --- |
+| Schema: 28 tables, keys, `UNIQUE` for every other candidate key, `CHECK`, domains and enums | `sql/01_schema.sql` |
+| Sample data for 1 January – 31 December 2026, consistency checks at the end | `sql/06_seed.sql`, generator `seed/generate_seed.py` |
+| Build from an empty database (about 15 s) | `build.sh` |
+| Queries 1–20, each with its question and expected row count | `sql/10_queries.sql` |
+| The five required views and the updatable view `v_planned_prep_batches` (`WITH CHECK OPTION`) | `sql/04_views.sql` |
+| Demonstration of a rejected update through the updatable view | `sql/20_tests.sql` (section Views) |
+
+Done early because the M2 work needs them: trigger 1 (stock ledger → current
+stock, `sql/03_triggers.sql`), needed by the seed; function
+`portions_available` (`sql/02_functions.sql`), needed by `v_menu_availability`.
+
+### Data volumes
+
+| Data | Minimum | In the seed |
+| --- | --- | --- |
+| Branches / employees (couriers) | 4 / 40 (≥ 12) | 4 / 42 (16) |
+| Customers / addresses (cities) / suppliers | 120 / 180 (≥ 8) / 12 | 138 / 197 (9) / 12 |
+| Categories / menu items / ingredients (prepared) | 6 / 30 / 60 (≥ 5) | 6 / 32 / 63 (7) |
+| Recipe lines / prep recipe lines | every menu item / every prepared ingredient | 147 / 37 (none missing) |
+| Supplier–ingredient offers | 120 | 122 |
+| Orders / order lines | 400 / 1,200 | 5,474 / 11,994 |
+| Purchase orders / prep batches | 100 / 60 | 1,788 / 276 |
+| Campaigns / courier shifts | 6 / 300 | 6 / 5,840 |
+| Payments / wallet transactions / reviews | every delivered order fully paid / 200 / 150 | 5,570, no delivered order unpaid / 2,323 / 1,433 |
+| Stock movements (ledger) | consistent with the documents | 52,734 |
+
+### Queries
+
+```bash
+psql -X -d cmpe351_food -f sql/10_queries.sql
+```
+
+| # | Question | Rows |
+| --- | --- | --- |
+| 1 | Food cost per portion and % of menu price | 32 |
+| 2 | Ingredients below reorder level, with preferred supplier | 32 |
+| 3 | Customers who never placed an order (LEFT JOIN / NOT EXISTS) | 27 + 27 |
+| 4 | Net sales per month | 12 |
+| 5 | Top 3 menu items per branch | 13 (one tie) |
+| 6 | Couriers rated above the overall average | 7 |
+| 7 | Dead stock: no usage in the last 90 days of the data | 4 |
+| 8 | Orders whose stored total differs from the lines (must be empty) | 0 |
+| 9 | Shortages for all planned prep batches | 1 |
+| 10 | Cheapest vs. preferred supplier per ingredient | 58 |
+| 11 | Employees with manager and branch headcount | 42 |
+| 12 | Campaigns above 80 % of their maximum uses | 2 |
+| 13 | Minutes from placing to delivery per branch and quarter | 16 |
+| 14 | Suppliers that sell every ingredient of YAY (relational division) | 1 |
+| 15 | Cities with addresses but no branch, and with both | 9 |
+| 16 | Stock value per branch with a grand total (ROLLUP) | 5 |
+| 17 | Share of orders delivered within 30 minutes, per month | 12 |
+| 18 | ABC classification of ingredients by consumption value | 56 |
+| 19 | Wallet history of customer 83 with running balance | 20 |
+| 20 | Late deliveries with each courier's late count | 450 |
+
 ## Requirements
 
 - PostgreSQL 16 or 17 (`psql` on the `PATH`)
