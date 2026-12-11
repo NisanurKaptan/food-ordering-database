@@ -11,7 +11,8 @@ SET search_path = food;
 \pset footer off
 \pset pager off
 -- When run by demo/run_demo.sh (psql -v demo_pause=1), stop after each block
--- so the viewer can read it; run alone, the script does not stop.
+-- so the viewer can read it: wait for Enter, or with -v demo_sleep=N sleep N
+-- seconds (run_demo.sh --auto). Run alone, the script does not stop.
 \if :{?demo_pause}
 \else
   \set demo_pause 0
@@ -35,7 +36,11 @@ SELECT i.code, s.on_hand, s.reserved, s.on_hand - s.reserved AS available
  WHERE s.branch_id = 1 AND i.code IN ('BEEF-MINCE', 'PIDE-DOUGH') ORDER BY i.code;
 
 \if :demo_pause
-  \prompt '                                              [Enter: next step] ' dummy
+  \if :{?demo_sleep}
+    SELECT pg_sleep(:demo_sleep) \g /dev/null
+  \else
+    \prompt '                                              [Enter: next step] ' dummy
+  \endif
 \endif
 \echo
 \echo '=== 2. CALL place_order ============================================================'
@@ -48,7 +53,11 @@ SELECT i.code, s.on_hand, s.reserved, s.on_hand - s.reserved AS available
  WHERE s.branch_id = 1 AND i.code IN ('BEEF-MINCE', 'PIDE-DOUGH') ORDER BY i.code;
 
 \if :demo_pause
-  \prompt '                                              [Enter: next step] ' dummy
+  \if :{?demo_sleep}
+    SELECT pg_sleep(:demo_sleep) \g /dev/null
+  \else
+    \prompt '                                              [Enter: next step] ' dummy
+  \endif
 \endif
 \echo
 \echo '=== 3. A cart for 500 pides: place_order must refuse it and change nothing ========='
@@ -64,7 +73,11 @@ SELECT i.code, s.reserved
 DELETE FROM customer_order WHERE order_id = :big;   -- a CART order may be deleted (BR10)
 
 \if :demo_pause
-  \prompt '                                              [Enter: next step] ' dummy
+  \if :{?demo_sleep}
+    SELECT pg_sleep(:demo_sleep) \g /dev/null
+  \else
+    \prompt '                                              [Enter: next step] ' dummy
+  \endif
 \endif
 \echo
 \echo '=== 4. Denied: an order clerk may not read phone numbers (BR12) ===================='

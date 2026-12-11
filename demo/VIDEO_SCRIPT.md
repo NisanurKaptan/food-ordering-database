@@ -13,6 +13,10 @@ Before each part the runner clears the screen and prints a title, with what the
 part shows and what to look at. Then it waits for Enter. You control the pace:
 press Enter when the viewer has had time to read.
 
+`demo/run_demo.sh --auto` needs no Enter: every screen stays for a fixed time
+(10–15 s for titles and results, 10 s between the steps of the psql scripts).
+The whole run then takes about 3 min 20 s. The recorded video was made this way.
+
 Without the waits the runner takes about 30 seconds. With reading time the
 video comes to about 5–7 minutes; the limit is 8.
 

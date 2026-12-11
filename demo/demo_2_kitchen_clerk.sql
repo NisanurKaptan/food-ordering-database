@@ -9,7 +9,8 @@ SET search_path = food;
 \pset footer off
 \pset pager off
 -- When run by demo/run_demo.sh (psql -v demo_pause=1), stop after each block
--- so the viewer can read it; run alone, the script does not stop.
+-- so the viewer can read it: wait for Enter, or with -v demo_sleep=N sleep N
+-- seconds (run_demo.sh --auto). Run alone, the script does not stop.
 \if :{?demo_pause}
 \else
   \set demo_pause 0
@@ -33,7 +34,11 @@ SELECT c.code AS component, p.quantity_per_batch AS needs, s.on_hand
 SELECT ingredient_code, on_hand FROM v_stock_status WHERE branch_id = 2 AND ingredient_code = 'KOFTE-MIX';
 
 \if :demo_pause
-  \prompt '                                              [Enter: next step] ' dummy
+  \if :{?demo_sleep}
+    SELECT pg_sleep(:demo_sleep) \g /dev/null
+  \else
+    \prompt '                                              [Enter: next step] ' dummy
+  \endif
 \endif
 \echo
 \echo '=== 2. CALL complete_prep_batch ===================================================='
@@ -49,7 +54,11 @@ SELECT c.code AS component, s.on_hand
 SELECT ingredient_code, on_hand FROM v_stock_status WHERE branch_id = 2 AND ingredient_code = 'KOFTE-MIX';
 
 \if :demo_pause
-  \prompt '                                              [Enter: next step] ' dummy
+  \if :{?demo_sleep}
+    SELECT pg_sleep(:demo_sleep) \g /dev/null
+  \else
+    \prompt '                                              [Enter: next step] ' dummy
+  \endif
 \endif
 \echo
 \echo '=== 3. Denied: the kitchen cannot write the stock ledger directly (BR6) ============'
