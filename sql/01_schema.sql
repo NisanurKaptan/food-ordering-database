@@ -200,7 +200,11 @@ CREATE TABLE purchase_order (
 );
 
 -- Weak entity of purchase_order. received_qty is the sum of its receipts (BR8).
+-- The natural key is (po_id, line_no). po_line_id is a surrogate key next to
+-- it, because the required procedure receive_purchase_order_line(po_line_id,
+-- quantity) names a line with one value. Foreign keys keep using the natural key.
 CREATE TABLE po_line (
+  po_line_id    integer GENERATED ALWAYS AS IDENTITY UNIQUE,
   po_id         integer    NOT NULL REFERENCES purchase_order ON DELETE CASCADE,
   line_no       smallint   NOT NULL CHECK (line_no > 0),
   ingredient_id integer    NOT NULL REFERENCES ingredient ON DELETE RESTRICT,
