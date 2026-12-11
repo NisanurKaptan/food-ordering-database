@@ -506,16 +506,23 @@ SELECT to_char(date_trunc('month', o.placed_at AT TIME ZONE 'Europe/Istanbul'), 
 --      BEFORE it: the item that crosses 80 % is still an A item.
 --      ROWS UNBOUNDED PRECEDING makes the running sum go row by row; the
 --      default frame (RANGE) would give tied values the same running sum.
+--      The movement conditions are in the ON clause of the LEFT JOIN, not in
+--      an aggregate FILTER: there they restrict which movement rows are read,
+--      so the partial index stock_movement_consumption_idx can serve them
+--      (sql/07_indexes.sql). An ingredient without such movements still gets
+--      one row with NULLs from the LEFT JOIN, so its quantity is 0, as before.
 -- ---------------------------------------------------------------------------
 WITH consumption AS (
   SELECT i.ingredient_id,
          i.code,
          i.name,
-         coalesce(-sum(m.quantity) FILTER (WHERE m.kind IN ('ORDER_USAGE', 'PREP_OUT')
-                                           AND m.moved_at >= timestamptz '2026-01-01 00:00 Europe/Istanbul'
-                                           AND m.moved_at <  timestamptz '2027-01-01 00:00 Europe/Istanbul'), 0) AS qty
+         coalesce(-sum(m.quantity), 0) AS qty
     FROM ingredient i
-    LEFT JOIN stock_movement m ON m.ingredient_id = i.ingredient_id
+    LEFT JOIN stock_movement m
+           ON m.ingredient_id = i.ingredient_id
+          AND m.kind IN ('ORDER_USAGE', 'PREP_OUT')
+          AND m.moved_at >= timestamptz '2026-01-01 00:00 Europe/Istanbul'
+          AND m.moved_at <  timestamptz '2027-01-01 00:00 Europe/Istanbul'
    WHERE i.batch_yield IS NULL
    GROUP BY i.ingredient_id, i.code, i.name
 ),

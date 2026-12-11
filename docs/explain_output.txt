@@ -1,0 +1,539 @@
+SET
+SET
+== Statistics are fresh: ANALYZE stock_movement, customer
+ANALYZE
+    relname     |  rows  | pages 
+----------------+--------+-------
+ customer       |    138 |     4
+ stock_movement | 372734 |  4990
+(2 satır)
+
+== E1. BR6 check: stock rows whose on_hand differs from their movements
+-- before: no index on the foreign key (branch_id, ingredient_id)
+BEGIN
+DROP INDEX
+ count 
+-------
+     0
+(1 satır)
+
+                                                                QUERY PLAN                                                                
+------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=18610385.11..18610385.12 rows=1 width=8) (actual time=2365.377..2365.378 rows=1 loops=1)
+   Buffers: shared hit=1259901
+   ->  Seq Scan on branch_stock s  (cost=0.00..18610380.74 rows=1749 width=0) (actual time=2365.376..2365.376 rows=0 loops=1)
+         Filter: ((on_hand)::numeric <> (SubPlan 1))
+         Rows Removed by Filter: 252
+         Buffers: shared hit=1259901
+         SubPlan 1
+           ->  Aggregate  (cost=10584.71..10584.72 rows=1 width=32) (actual time=9.384..9.384 rows=1 loops=252)
+                 Buffers: shared hit=1257480
+                 ->  Seq Scan on stock_movement m  (cost=0.00..10581.01 rows=1479 width=6) (actual time=0.023..9.316 rows=1479 loops=252)
+                       Filter: ((branch_id = s.branch_id) AND (ingredient_id = s.ingredient_id))
+                       Rows Removed by Filter: 371255
+                       Buffers: shared hit=1257480
+ Planning Time: 0.049 ms
+ Execution Time: 2365.388 ms
+(15 satır)
+
+ROLLBACK
+-- after: stock_movement_branch_ingredient_time_idx
+ count 
+-------
+     0
+(1 satır)
+
+                                                                                  QUERY PLAN                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=5747731.88..5747731.89 rows=1 width=8) (actual time=65.261..65.261 rows=1 loops=1)
+   Buffers: shared hit=208614
+   ->  Seq Scan on branch_stock s  (cost=0.00..5747727.50 rows=1749 width=0) (actual time=65.260..65.260 rows=0 loops=1)
+         Filter: ((on_hand)::numeric <> (SubPlan 1))
+         Rows Removed by Filter: 252
+         Buffers: shared hit=208614
+         SubPlan 1
+           ->  Aggregate  (cost=3268.07..3268.08 rows=1 width=32) (actual time=0.257..0.257 rows=1 loops=252)
+                 Buffers: shared hit=206193
+                 ->  Bitmap Heap Scan on stock_movement m  (cost=51.58..3264.37 rows=1479 width=6) (actual time=0.078..0.208 rows=1479 loops=252)
+                       Recheck Cond: ((branch_id = s.branch_id) AND (ingredient_id = s.ingredient_id))
+                       Heap Blocks: exact=203406
+                       Buffers: shared hit=206193
+                       ->  Bitmap Index Scan on stock_movement_branch_ingredient_time_idx  (cost=0.00..51.21 rows=1479 width=0) (actual time=0.043..0.043 rows=1479 loops=252)
+                             Index Cond: ((branch_id = s.branch_id) AND (ingredient_id = s.ingredient_id))
+                             Buffers: shared hit=2787
+ Planning Time: 0.041 ms
+ Execution Time: 65.269 ms
+(18 satır)
+
+== E2. Q7 dead stock (copy of Q7 in sql/10_queries.sql)
+-- before: neither ledger index
+BEGIN
+DROP INDEX
+DROP INDEX
+ branch_code | ingredient_code | ingredient_name | on_hand | unit |      last_used_at      
+-------------+-----------------+-----------------+---------+------+------------------------
+ ALS         | LAMB-CUBE       | Lamb cubes      |   1.740 | kg   | 2026-09-05 12:49:00+03
+ BJK         | LAMB-CUBE       | Lamb cubes      |   1.520 | kg   | 2026-09-05 13:26:00+03
+ CNK         | LAMB-CUBE       | Lamb cubes      |   0.520 | kg   | 2026-09-14 14:06:00+03
+ KDK         | LAMB-CUBE       | Lamb cubes      |   1.595 | kg   | 2026-09-14 21:31:00+03
+(4 satır)
+
+                                                                                     QUERY PLAN                                                                                     
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Incremental Sort  (cost=3297401.20..13134734.68 rows=1139 width=41) (actual time=74.566..74.586 rows=4 loops=1)
+   Sort Key: b.code, i.code
+   Presorted Key: b.code
+   Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 25kB  Peak Memory: 25kB
+   Buffers: shared hit=32364
+   ->  Nested Loop  (cost=18294.82..13134673.93 rows=1139 width=41) (actual time=35.537..74.578 rows=4 loops=1)
+         Join Filter: (s.branch_id = b.branch_id)
+         Rows Removed by Join Filter: 12
+         Buffers: shared hit=32364
+         ->  Index Scan using branch_code_key on branch b  (cost=0.13..12.19 rows=4 width=8) (actual time=0.001..0.004 rows=4 loops=1)
+               Buffers: shared hit=2
+         ->  Materialize  (cost=18294.69..20919.07 rows=1139 width=37) (actual time=5.904..5.926 rows=4 loops=4)
+               Buffers: shared hit=12402
+               ->  Hash Join  (cost=18294.69..20913.37 rows=1139 width=37) (actual time=23.617..23.703 rows=4 loops=1)
+                     Hash Cond: (s.ingredient_id = i.ingredient_id)
+                     Buffers: shared hit=12402
+                     ->  Hash Anti Join  (cost=18292.27..20907.93 rows=1139 width=13) (actual time=23.607..23.692 rows=4 loops=1)
+                           Hash Cond: ((s.branch_id = m.branch_id) AND (s.ingredient_id = m.ingredient_id))
+                           Join Filter: (m.moved_at > ((max(stock_movement.moved_at)) - '90 days'::interval))
+                           Rows Removed by Join Filter: 170
+                           Buffers: shared hit=12401
+                           ->  Nested Loop  (cost=7931.54..10391.61 rows=1709 width=21) (actual time=8.617..8.657 rows=245 loops=1)
+                                 Buffers: shared hit=7411
+                                 ->  Finalize Aggregate  (cost=7931.54..7931.55 rows=1 width=8) (actual time=8.079..8.097 rows=1 loops=1)
+                                       Buffers: shared hit=4990
+                                       ->  Gather  (cost=7931.32..7931.53 rows=2 width=8) (actual time=8.029..8.096 rows=3 loops=1)
+                                             Workers Planned: 2
+                                             Workers Launched: 2
+                                             Buffers: shared hit=4990
+                                             ->  Partial Aggregate  (cost=6931.32..6931.33 rows=1 width=8) (actual time=7.031..7.031 rows=1 loops=3)
+                                                   Buffers: shared hit=4990
+                                                   ->  Parallel Seq Scan on stock_movement  (cost=0.00..6543.06 rows=155306 width=8) (actual time=0.003..3.677 rows=124245 loops=3)
+                                                         Buffers: shared hit=4990
+                                 ->  Seq Scan on branch_stock s  (cost=0.00..2442.97 rows=1709 width=13) (actual time=0.537..0.550 rows=245 loops=1)
+                                       Filter: ((on_hand)::numeric > '0'::numeric)
+                                       Rows Removed by Filter: 7
+                                       Buffers: shared hit=2421
+                           ->  Hash  (cost=9649.17..9649.17 rows=47437 width=16) (actual time=14.967..14.967 rows=47729 loops=1)
+                                 Buckets: 65536  Batches: 1  Memory Usage: 2750kB
+                                 Buffers: shared hit=4990
+                                 ->  Seq Scan on stock_movement m  (cost=0.00..9649.17 rows=47437 width=16) (actual time=0.010..13.229 rows=47729 loops=1)
+                                       Filter: (kind = ANY ('{ORDER_USAGE,PREP_OUT}'::movement_kind[]))
+                                       Rows Removed by Filter: 325005
+                                       Buffers: shared hit=4990
+                     ->  Hash  (cost=1.63..1.63 rows=63 width=28) (actual time=0.009..0.009 rows=63 loops=1)
+                           Buckets: 1024  Batches: 1  Memory Usage: 12kB
+                           Buffers: shared hit=1
+                           ->  Seq Scan on ingredient i  (cost=0.00..1.63 rows=63 width=28) (actual time=0.001..0.004 rows=63 loops=1)
+                                 Buffers: shared hit=1
+         SubPlan 1
+           ->  Aggregate  (cost=11513.32..11513.33 rows=1 width=8) (actual time=12.716..12.716 rows=1 loops=4)
+                 Buffers: shared hit=19960
+                 ->  Seq Scan on stock_movement m_1  (cost=0.00..11512.85 rows=188 width=8) (actual time=0.043..12.712 rows=42 loops=4)
+                       Filter: ((kind = ANY ('{ORDER_USAGE,PREP_OUT}'::movement_kind[])) AND (branch_id = s.branch_id) AND (ingredient_id = s.ingredient_id))
+                       Rows Removed by Filter: 372692
+                       Buffers: shared hit=19960
+ Planning:
+   Buffers: shared hit=8
+ Planning Time: 0.229 ms
+ Execution Time: 74.610 ms
+(60 satır)
+
+ROLLBACK
+-- after: both ledger indexes
+ branch_code | ingredient_code | ingredient_name | on_hand | unit |      last_used_at      
+-------------+-----------------+-----------------+---------+------+------------------------
+ ALS         | LAMB-CUBE       | Lamb cubes      |   1.740 | kg   | 2026-09-05 12:49:00+03
+ BJK         | LAMB-CUBE       | Lamb cubes      |   1.520 | kg   | 2026-09-05 13:26:00+03
+ CNK         | LAMB-CUBE       | Lamb cubes      |   0.520 | kg   | 2026-09-14 14:06:00+03
+ KDK         | LAMB-CUBE       | Lamb cubes      |   1.595 | kg   | 2026-09-14 21:31:00+03
+(4 satır)
+
+                                                                                         QUERY PLAN                                                                                          
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort  (cost=35432.73..35435.58 rows=1139 width=41) (actual time=35.773..35.783 rows=4 loops=1)
+   Sort Key: b.code, i.code
+   Sort Method: quicksort  Memory: 25kB
+   Buffers: shared hit=165457
+   ->  Hash Anti Join  (cost=15439.93..35374.90 rows=1139 width=41) (actual time=13.218..35.778 rows=4 loops=1)
+         Hash Cond: ((s.branch_id = m.branch_id) AND (s.ingredient_id = m.ingredient_id))
+         Join Filter: (m.moved_at > ((max(stock_movement.moved_at)) - '90 days'::interval))
+         Rows Removed by Join Filter: 170
+         Buffers: shared hit=165457
+         ->  Nested Loop  (cost=7935.96..10069.59 rows=1709 width=49) (actual time=7.831..31.062 rows=245 loops=1)
+               Buffers: shared hit=164652
+               ->  Nested Loop  (cost=4.42..2116.67 rows=1709 width=41) (actual time=0.105..23.298 rows=245 loops=1)
+                     Buffers: shared hit=159662
+                     ->  Index Scan using branch_code_key on branch b  (cost=0.13..12.19 rows=4 width=8) (actual time=0.004..0.004 rows=4 loops=1)
+                           Buffers: shared hit=2
+                     ->  Nested Loop  (cost=4.29..525.49 rows=63 width=37) (actual time=0.093..5.820 rows=61 loops=4)
+                           Buffers: shared hit=159660
+                           ->  Seq Scan on ingredient i  (cost=0.00..1.63 rows=63 width=28) (actual time=0.001..0.002 rows=63 loops=4)
+                                 Buffers: shared hit=4
+                           ->  Bitmap Heap Scan on branch_stock s  (cost=4.29..8.31 rows=1 width=13) (actual time=0.092..0.092 rows=1 loops=252)
+                                 Recheck Cond: ((branch_id = b.branch_id) AND (ingredient_id = i.ingredient_id))
+                                 Filter: ((on_hand)::numeric > '0'::numeric)
+                                 Rows Removed by Filter: 0
+                                 Heap Blocks: exact=159152
+                                 Buffers: shared hit=159656
+                                 ->  Bitmap Index Scan on branch_stock_pkey  (cost=0.00..4.29 rows=1 width=0) (actual time=0.019..0.019 rows=632 loops=252)
+                                       Index Cond: ((branch_id = b.branch_id) AND (ingredient_id = i.ingredient_id))
+                                       Buffers: shared hit=504
+               ->  Materialize  (cost=7931.54..7931.55 rows=1 width=8) (actual time=0.032..0.032 rows=1 loops=245)
+                     Buffers: shared hit=4990
+                     ->  Finalize Aggregate  (cost=7931.54..7931.55 rows=1 width=8) (actual time=7.724..7.734 rows=1 loops=1)
+                           Buffers: shared hit=4990
+                           ->  Gather  (cost=7931.32..7931.53 rows=2 width=8) (actual time=7.689..7.733 rows=3 loops=1)
+                                 Workers Planned: 2
+                                 Workers Launched: 2
+                                 Buffers: shared hit=4990
+                                 ->  Partial Aggregate  (cost=6931.32..6931.33 rows=1 width=8) (actual time=6.723..6.723 rows=1 loops=3)
+                                       Buffers: shared hit=4990
+                                       ->  Parallel Seq Scan on stock_movement  (cost=0.00..6543.06 rows=155306 width=8) (actual time=0.002..3.669 rows=124245 loops=3)
+                                             Buffers: shared hit=4990
+         ->  Hash  (cost=6792.42..6792.42 rows=47437 width=16) (actual time=4.623..4.624 rows=47729 loops=1)
+               Buckets: 65536  Batches: 1  Memory Usage: 2750kB
+               Buffers: shared hit=781
+               ->  Bitmap Heap Scan on stock_movement m  (cost=1209.46..6792.42 rows=47437 width=16) (actual time=0.672..2.621 rows=47729 loops=1)
+                     Recheck Cond: (kind = ANY ('{ORDER_USAGE,PREP_OUT}'::movement_kind[]))
+                     Heap Blocks: exact=543
+                     Buffers: shared hit=781
+                     ->  Bitmap Index Scan on stock_movement_consumption_idx  (cost=0.00..1197.60 rows=47437 width=0) (actual time=0.641..0.641 rows=47729 loops=1)
+                           Buffers: shared hit=238
+         SubPlan 2
+           ->  Result  (cost=15.48..15.49 rows=1 width=8) (actual time=0.005..0.005 rows=1 loops=4)
+                 Buffers: shared hit=24
+                 InitPlan 1
+                   ->  Limit  (cost=0.41..15.48 rows=1 width=8) (actual time=0.002..0.002 rows=1 loops=4)
+                         Buffers: shared hit=24
+                         ->  Index Scan Backward using stock_movement_consumption_idx on stock_movement m_1  (cost=0.41..2833.07 rows=188 width=8) (actual time=0.002..0.002 rows=1 loops=4)
+                               Index Cond: (ingredient_id = s.ingredient_id)
+                               Filter: (branch_id = s.branch_id)
+                               Rows Removed by Filter: 3
+                               Buffers: shared hit=24
+ Planning:
+   Buffers: shared hit=8
+ Planning Time: 0.255 ms
+ Execution Time: 35.808 ms
+(64 satır)
+
+== E3. Q18 ABC classification (copy of Q18 in sql/10_queries.sql)
+-- before: no partial index
+BEGIN
+DROP INDEX
+      code      |          name          | consumed_qty | consumption_value | cumulative_pct | abc_class 
+----------------+------------------------+--------------+-------------------+----------------+-----------
+ LAMB-MINCE     | Minced lamb            |      327.600 |         249552.58 |           26.5 | A
+ BEEF-MINCE     | Minced beef            |      340.560 |         236195.39 |           51.5 | A
+ BEEF-CUBE      | Beef cubes             |      108.270 |          74803.74 |           59.5 | A
+ LAMB-CUBE      | Lamb cubes             |       46.640 |          37397.82 |           63.4 | A
+ CHICKEN-THIGH  | Chicken thigh          |      180.000 |          34662.60 |           67.1 | A
+ KASAR          | Kaşar cheese           |       98.150 |          34313.24 |           70.8 | A
+ BUTTER         | Butter                 |       69.760 |          27306.85 |           73.7 | A
+ LAVASH         | Lavash bread           |     2955.000 |          19709.85 |           75.7 | A
+ COLA           | Cola 330 ml            |      877.000 |          17110.27 |           77.6 | A
+ AYRAN          | Ayran 300 ml           |     1370.000 |          16344.10 |           79.3 | A
+ KUNEFE-CHEESE  | Unsalted künefe cheese |       48.900 |          14668.53 |           80.9 | A
+ TOMATO         | Tomato                 |      439.700 |          14435.35 |           82.4 | B
+ WHITE-CHEESE   | White cheese           |       41.550 |          13237.83 |           83.8 | B
+ TAIL-FAT       | Lamb tail fat          |       46.800 |          13099.32 |           85.2 | B
+ SALGAM         | Şalgam 330 ml          |      685.000 |          11603.90 |           86.4 | B
+ RICE           | Baldo rice             |      145.530 |          10446.14 |           87.5 | B
+ EGG            | Egg                    |     1621.500 |           9015.54 |           88.5 | B
+ FLOUR          | Wheat flour            |      392.460 |           8496.76 |           89.4 | B
+ EGGPLANT       | Eggplant               |      189.000 |           7764.12 |           90.2 | B
+ OLIVE-OIL      | Olive oil              |       22.810 |           7749.01 |           91.0 | B
+ GREEN-PEPPER   | Green pepper           |      190.400 |           7600.77 |           91.8 | B
+ PISTACHIO      | Ground pistachio       |        4.890 |           7393.68 |           92.6 | B
+ KADAYIF        | Kadayıf pastry         |       48.900 |           7119.84 |           93.4 | B
+ YOGHURT        | Yoghurt                |       83.780 |           5893.92 |           94.0 | B
+ MILK           | Milk                   |      151.780 |           5726.66 |           94.6 | B
+ MINERAL        | Mineral water 200 ml   |      495.000 |           5157.90 |           95.1 | B
+ ONION          | Onion                  |      224.920 |           3870.87 |           95.6 | C
+ RED-LENTIL     | Red lentils            |       48.880 |           3322.37 |           95.9 | C
+ CHICKEN-BREAST | Chicken breast         |       14.940 |           3298.75 |           96.3 | C
+ WATER          | Water 500 ml           |      638.000 |           3241.04 |           96.6 | C
+ CHILI-FLAKES   | Chili flakes           |        6.900 |           2902.55 |           96.9 | C
+ CHICKPEA       | Chickpeas              |       32.760 |           2780.67 |           97.2 | C
+ SUGAR          | Granulated sugar       |       72.420 |           2743.99 |           97.5 | C
+ SUNFLOWER-OIL  | Sunflower oil          |       30.950 |           2614.04 |           97.8 | C
+ PARSLEY        | Parsley                |       37.680 |           2052.81 |           98.0 | C
+ BULGUR         | Bulgur                 |       45.510 |           2047.95 |           98.2 | C
+ LETTUCE        | Lettuce                |      106.100 |           1960.73 |           98.4 | C
+ PEPPER-PASTE   | Red pepper paste       |       13.065 |           1949.82 |           98.6 | C
+ LEMON          | Lemon                  |       48.980 |           1729.97 |           98.8 | C
+ PICKLES        | Pickles                |       23.640 |           1606.81 |           99.0 | C
+ RED-PEPPER     | Red bell pepper        |       23.400 |           1263.83 |           99.1 | C
+ CUCUMBER       | Cucumber               |       45.600 |           1209.31 |           99.2 | C
+ TOMATO-PASTE   | Tomato paste           |       13.390 |           1097.85 |           99.4 | C
+ VERMICELLI     | Vermicelli             |       18.250 |           1059.96 |           99.5 | C
+ YEAST          | Dry yeast              |        5.120 |            825.75 |           99.6 | C
+ CUMIN          | Cumin                  |        1.200 |            587.40 |           99.6 | C
+ SUMAC          | Sumac                  |        1.848 |            578.89 |           99.7 | C
+ GARLIC         | Garlic                 |        4.270 |            534.43 |           99.7 | C
+ POTATO         | Potato                 |       26.100 |            483.37 |           99.8 | C
+ STARCH         | Corn starch            |        7.470 |            434.75 |           99.8 | C
+ SEMOLINA       | Semolina               |        9.450 |            374.22 |           99.9 | C
+ BLACK-PEPPER   | Black pepper           |        0.800 |            371.52 |           99.9 | C
+ DRIED-MINT     | Dried mint             |        1.234 |            330.22 |           99.9 | C
+ CARROT         | Carrot                 |       15.640 |            288.71 |          100.0 | C
+ SALT           | Salt                   |       16.354 |            189.22 |          100.0 | C
+ WALNUT         | Walnut                 |        0.000 |              0.00 |          100.0 | C
+(56 satır)
+
+                                                                                                                                QUERY PLAN                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Subquery Scan on ranked  (cost=9436.03..9437.22 rows=27 width=180) (actual time=11.918..12.521 rows=56 loops=1)
+   Buffers: shared hit=4998
+   ->  WindowAgg  (cost=9436.03..9436.28 rows=27 width=152) (actual time=11.916..12.502 rows=56 loops=1)
+         Buffers: shared hit=4998
+         ->  WindowAgg  (cost=9435.02..9435.67 rows=27 width=122) (actual time=11.895..12.488 rows=56 loops=1)
+               Buffers: shared hit=4998
+               ->  Sort  (cost=9434.99..9435.06 rows=27 width=90) (actual time=11.892..12.474 rows=56 loops=1)
+                     Sort Key: ((c.qty * (o.price)::numeric)) DESC, c.code
+                     Sort Method: quicksort  Memory: 28kB
+                     Buffers: shared hit=4998
+                     ->  Hash Join  (cost=9431.58..9434.35 rows=27 width=90) (actual time=11.871..12.463 rows=56 loops=1)
+                           Hash Cond: (o.ingredient_id = c.ingredient_id)
+                           Buffers: shared hit=4998
+                           ->  Seq Scan on supplier_offer o  (cost=0.00..2.22 rows=58 width=10) (actual time=0.002..0.006 rows=58 loops=1)
+                                 Filter: is_preferred
+                                 Rows Removed by Filter: 64
+                                 Buffers: shared hit=1
+                           ->  Hash  (cost=9430.88..9430.88 rows=56 width=56) (actual time=11.868..12.448 rows=56 loops=1)
+                                 Buckets: 1024  Batches: 1  Memory Usage: 12kB
+                                 Buffers: shared hit=4997
+                                 ->  Subquery Scan on c  (cost=9429.48..9430.88 rows=56 width=56) (actual time=11.850..12.436 rows=56 loops=1)
+                                       Buffers: shared hit=4997
+                                       ->  HashAggregate  (cost=9429.48..9430.32 rows=56 width=56) (actual time=11.849..12.434 rows=56 loops=1)
+                                             Group Key: i.ingredient_id
+                                             Batches: 1  Memory Usage: 48kB
+                                             Buffers: shared hit=4997
+                                             ->  Hash Right Join  (cost=1002.33..9399.67 rows=5962 width=30) (actual time=0.061..10.015 rows=40742 loops=1)
+                                                   Hash Cond: (m.ingredient_id = i.ingredient_id)
+                                                   Buffers: shared hit=4997
+                                                   ->  Gather  (cost=1000.00..9378.55 rows=6707 width=10) (actual time=0.052..7.383 rows=47729 loops=1)
+                                                         Workers Planned: 2
+                                                         Workers Launched: 2
+                                                         Buffers: shared hit=4996
+                                                         ->  Parallel Seq Scan on stock_movement m  (cost=0.00..7707.85 rows=2795 width=10) (actual time=0.007..6.313 rows=15910 loops=3)
+                                                               Filter: ((kind = ANY ('{ORDER_USAGE,PREP_OUT}'::movement_kind[])) AND (moved_at >= '2026-01-01 00:00:00+03'::timestamp with time zone) AND (moved_at < '2027-01-01 00:00:00+03'::timestamp with time zone))
+                                                               Rows Removed by Filter: 108335
+                                                               Buffers: shared hit=4996
+                                                   ->  Hash  (cost=1.63..1.63 rows=56 width=24) (actual time=0.008..0.008 rows=56 loops=1)
+                                                         Buckets: 1024  Batches: 1  Memory Usage: 12kB
+                                                         Buffers: shared hit=1
+                                                         ->  Seq Scan on ingredient i  (cost=0.00..1.63 rows=56 width=24) (actual time=0.001..0.004 rows=56 loops=1)
+                                                               Filter: (batch_yield IS NULL)
+                                                               Rows Removed by Filter: 7
+                                                               Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=7
+ Planning Time: 0.146 ms
+ Execution Time: 12.539 ms
+(48 satır)
+
+ROLLBACK
+-- after: stock_movement_consumption_idx
+VACUUM
+      code      |          name          | consumed_qty | consumption_value | cumulative_pct | abc_class 
+----------------+------------------------+--------------+-------------------+----------------+-----------
+ LAMB-MINCE     | Minced lamb            |      327.600 |         249552.58 |           26.5 | A
+ BEEF-MINCE     | Minced beef            |      340.560 |         236195.39 |           51.5 | A
+ BEEF-CUBE      | Beef cubes             |      108.270 |          74803.74 |           59.5 | A
+ LAMB-CUBE      | Lamb cubes             |       46.640 |          37397.82 |           63.4 | A
+ CHICKEN-THIGH  | Chicken thigh          |      180.000 |          34662.60 |           67.1 | A
+ KASAR          | Kaşar cheese           |       98.150 |          34313.24 |           70.8 | A
+ BUTTER         | Butter                 |       69.760 |          27306.85 |           73.7 | A
+ LAVASH         | Lavash bread           |     2955.000 |          19709.85 |           75.7 | A
+ COLA           | Cola 330 ml            |      877.000 |          17110.27 |           77.6 | A
+ AYRAN          | Ayran 300 ml           |     1370.000 |          16344.10 |           79.3 | A
+ KUNEFE-CHEESE  | Unsalted künefe cheese |       48.900 |          14668.53 |           80.9 | A
+ TOMATO         | Tomato                 |      439.700 |          14435.35 |           82.4 | B
+ WHITE-CHEESE   | White cheese           |       41.550 |          13237.83 |           83.8 | B
+ TAIL-FAT       | Lamb tail fat          |       46.800 |          13099.32 |           85.2 | B
+ SALGAM         | Şalgam 330 ml          |      685.000 |          11603.90 |           86.4 | B
+ RICE           | Baldo rice             |      145.530 |          10446.14 |           87.5 | B
+ EGG            | Egg                    |     1621.500 |           9015.54 |           88.5 | B
+ FLOUR          | Wheat flour            |      392.460 |           8496.76 |           89.4 | B
+ EGGPLANT       | Eggplant               |      189.000 |           7764.12 |           90.2 | B
+ OLIVE-OIL      | Olive oil              |       22.810 |           7749.01 |           91.0 | B
+ GREEN-PEPPER   | Green pepper           |      190.400 |           7600.77 |           91.8 | B
+ PISTACHIO      | Ground pistachio       |        4.890 |           7393.68 |           92.6 | B
+ KADAYIF        | Kadayıf pastry         |       48.900 |           7119.84 |           93.4 | B
+ YOGHURT        | Yoghurt                |       83.780 |           5893.92 |           94.0 | B
+ MILK           | Milk                   |      151.780 |           5726.66 |           94.6 | B
+ MINERAL        | Mineral water 200 ml   |      495.000 |           5157.90 |           95.1 | B
+ ONION          | Onion                  |      224.920 |           3870.87 |           95.6 | C
+ RED-LENTIL     | Red lentils            |       48.880 |           3322.37 |           95.9 | C
+ CHICKEN-BREAST | Chicken breast         |       14.940 |           3298.75 |           96.3 | C
+ WATER          | Water 500 ml           |      638.000 |           3241.04 |           96.6 | C
+ CHILI-FLAKES   | Chili flakes           |        6.900 |           2902.55 |           96.9 | C
+ CHICKPEA       | Chickpeas              |       32.760 |           2780.67 |           97.2 | C
+ SUGAR          | Granulated sugar       |       72.420 |           2743.99 |           97.5 | C
+ SUNFLOWER-OIL  | Sunflower oil          |       30.950 |           2614.04 |           97.8 | C
+ PARSLEY        | Parsley                |       37.680 |           2052.81 |           98.0 | C
+ BULGUR         | Bulgur                 |       45.510 |           2047.95 |           98.2 | C
+ LETTUCE        | Lettuce                |      106.100 |           1960.73 |           98.4 | C
+ PEPPER-PASTE   | Red pepper paste       |       13.065 |           1949.82 |           98.6 | C
+ LEMON          | Lemon                  |       48.980 |           1729.97 |           98.8 | C
+ PICKLES        | Pickles                |       23.640 |           1606.81 |           99.0 | C
+ RED-PEPPER     | Red bell pepper        |       23.400 |           1263.83 |           99.1 | C
+ CUCUMBER       | Cucumber               |       45.600 |           1209.31 |           99.2 | C
+ TOMATO-PASTE   | Tomato paste           |       13.390 |           1097.85 |           99.4 | C
+ VERMICELLI     | Vermicelli             |       18.250 |           1059.96 |           99.5 | C
+ YEAST          | Dry yeast              |        5.120 |            825.75 |           99.6 | C
+ CUMIN          | Cumin                  |        1.200 |            587.40 |           99.6 | C
+ SUMAC          | Sumac                  |        1.848 |            578.89 |           99.7 | C
+ GARLIC         | Garlic                 |        4.270 |            534.43 |           99.7 | C
+ POTATO         | Potato                 |       26.100 |            483.37 |           99.8 | C
+ STARCH         | Corn starch            |        7.470 |            434.75 |           99.8 | C
+ SEMOLINA       | Semolina               |        9.450 |            374.22 |           99.9 | C
+ BLACK-PEPPER   | Black pepper           |        0.800 |            371.52 |           99.9 | C
+ DRIED-MINT     | Dried mint             |        1.234 |            330.22 |           99.9 | C
+ CARROT         | Carrot                 |       15.640 |            288.71 |          100.0 | C
+ SALT           | Salt                   |       16.354 |            189.22 |          100.0 | C
+ WALNUT         | Walnut                 |        0.000 |              0.00 |          100.0 | C
+(56 satır)
+
+                                                                                                                    QUERY PLAN                                                                                                                    
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Subquery Scan on ranked  (cost=472.85..474.03 rows=27 width=180) (actual time=4.743..4.764 rows=56 loops=1)
+   Buffers: shared hit=371
+   ->  WindowAgg  (cost=472.85..473.09 rows=27 width=152) (actual time=4.742..4.747 rows=56 loops=1)
+         Buffers: shared hit=371
+         ->  WindowAgg  (cost=471.83..472.48 rows=27 width=122) (actual time=4.723..4.734 rows=56 loops=1)
+               Buffers: shared hit=371
+               ->  Sort  (cost=471.81..471.87 rows=27 width=90) (actual time=4.722..4.723 rows=56 loops=1)
+                     Sort Key: ((c.qty * (o.price)::numeric)) DESC, c.code
+                     Sort Method: quicksort  Memory: 28kB
+                     Buffers: shared hit=371
+                     ->  Hash Join  (cost=468.39..471.16 rows=27 width=90) (actual time=4.704..4.714 rows=56 loops=1)
+                           Hash Cond: (o.ingredient_id = c.ingredient_id)
+                           Buffers: shared hit=371
+                           ->  Seq Scan on supplier_offer o  (cost=0.00..2.22 rows=58 width=10) (actual time=0.001..0.005 rows=58 loops=1)
+                                 Filter: is_preferred
+                                 Rows Removed by Filter: 64
+                                 Buffers: shared hit=1
+                           ->  Hash  (cost=467.69..467.69 rows=56 width=56) (actual time=4.702..4.702 rows=56 loops=1)
+                                 Buckets: 1024  Batches: 1  Memory Usage: 12kB
+                                 Buffers: shared hit=370
+                                 ->  Subquery Scan on c  (cost=466.29..467.69 rows=56 width=56) (actual time=4.691..4.697 rows=56 loops=1)
+                                       Buffers: shared hit=370
+                                       ->  HashAggregate  (cost=466.29..467.13 rows=56 width=56) (actual time=4.691..4.695 rows=56 loops=1)
+                                             Group Key: i.ingredient_id
+                                             Batches: 1  Memory Usage: 48kB
+                                             Buffers: shared hit=370
+                                             ->  Nested Loop Left Join  (cost=0.41..434.53 rows=6352 width=30) (actual time=0.008..2.721 rows=40742 loops=1)
+                                                   Buffers: shared hit=370
+                                                   ->  Seq Scan on ingredient i  (cost=0.00..1.63 rows=56 width=24) (actual time=0.001..0.004 rows=56 loops=1)
+                                                         Filter: (batch_yield IS NULL)
+                                                         Rows Removed by Filter: 7
+                                                         Buffers: shared hit=1
+                                                   ->  Index Only Scan using stock_movement_consumption_idx on stock_movement m  (cost=0.41..6.60 rows=113 width=10) (actual time=0.002..0.024 rows=728 loops=56)
+                                                         Index Cond: ((ingredient_id = i.ingredient_id) AND (moved_at >= '2026-01-01 00:00:00+03'::timestamp with time zone) AND (moved_at < '2027-01-01 00:00:00+03'::timestamp with time zone))
+                                                         Heap Fetches: 0
+                                                         Buffers: shared hit=369
+ Planning:
+   Buffers: shared hit=7
+ Planning Time: 0.108 ms
+ Execution Time: 4.778 ms
+(40 satır)
+
+-- the same query with the conditions in an aggregate FILTER (the M2 form): the index is not used
+                                                             QUERY PLAN                                                             
+------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=13905.40..13906.24 rows=56 width=36) (actual time=48.129..48.135 rows=56 loops=1)
+   Group Key: i.ingredient_id
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=4991
+   ->  Hash Right Join  (cost=2.33..9763.91 rows=331319 width=22) (actual time=0.008..30.112 rows=329898 loops=1)
+         Hash Cond: (m.ingredient_id = i.ingredient_id)
+         Buffers: shared hit=4991
+         ->  Seq Scan on stock_movement m  (cost=0.00..8717.34 rows=372734 width=22) (actual time=0.002..7.890 rows=372734 loops=1)
+               Buffers: shared hit=4990
+         ->  Hash  (cost=1.63..1.63 rows=56 width=4) (actual time=0.005..0.006 rows=56 loops=1)
+               Buckets: 1024  Batches: 1  Memory Usage: 10kB
+               Buffers: shared hit=1
+               ->  Seq Scan on ingredient i  (cost=0.00..1.63 rows=56 width=4) (actual time=0.001..0.004 rows=56 loops=1)
+                     Filter: (batch_yield IS NULL)
+                     Rows Removed by Filter: 7
+                     Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=4
+ Planning Time: 0.030 ms
+ Execution Time: 48.143 ms
+(20 satır)
+
+== E4. An available index that is not used
+-- low selectivity: one branch is a quarter of the ledger
+  attname  | n_distinct | most_common_vals |           most_common_freqs           
+-----------+------------+------------------+---------------------------------------
+ branch_id |          4 | {1,2,3,4}        | {0.25573334,0.2531,0.2487,0.24246667}
+(1 satır)
+
+                                                                  QUERY PLAN                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate  (cost=8030.84..8030.85 rows=1 width=32) (actual time=5.993..6.684 rows=1 loops=1)
+   Buffers: shared hit=4990
+   ->  Gather  (cost=8030.62..8030.83 rows=2 width=32) (actual time=5.960..6.681 rows=3 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=4990
+         ->  Partial Aggregate  (cost=7030.62..7030.63 rows=1 width=32) (actual time=4.989..4.989 rows=1 loops=3)
+               Buffers: shared hit=4990
+               ->  Parallel Seq Scan on stock_movement  (cost=0.00..6931.32 rows=39717 width=6) (actual time=0.002..3.836 rows=31980 loops=3)
+                     Filter: (branch_id = 1)
+                     Rows Removed by Filter: 92265
+                     Buffers: shared hit=4990
+ Planning:
+   Buffers: shared hit=9
+ Planning Time: 0.020 ms
+ Execution Time: 6.691 ms
+(16 satır)
+
+-- the same index, one stock row: high selectivity, the index is used
+                                                                          QUERY PLAN                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=3282.05..3282.06 rows=1 width=32) (actual time=0.355..0.355 rows=1 loops=1)
+   Buffers: shared hit=825
+   ->  Bitmap Heap Scan on stock_movement  (cost=51.70..3278.32 rows=1490 width=6) (actual time=0.086..0.307 rows=1470 loops=1)
+         Recheck Cond: ((branch_id = 1) AND (ingredient_id = 4))
+         Heap Blocks: exact=812
+         Buffers: shared hit=825
+         ->  Bitmap Index Scan on stock_movement_branch_ingredient_time_idx  (cost=0.00..51.32 rows=1490 width=0) (actual time=0.048..0.048 rows=1470 loops=1)
+               Index Cond: ((branch_id = 1) AND (ingredient_id = 4))
+               Buffers: shared hit=13
+ Planning Time: 0.018 ms
+ Execution Time: 0.359 ms
+(11 satır)
+
+-- small table: 138 customers on 4 pages, the expression index is not used
+                                            QUERY PLAN                                             
+---------------------------------------------------------------------------------------------------
+ Seq Scan on customer  (cost=0.00..6.07 rows=1 width=17) (actual time=0.023..0.023 rows=0 loops=1)
+   Filter: (lower(email) = 'ayse.yilmaz@example.com'::text)
+   Rows Removed by Filter: 138
+   Buffers: shared hit=4
+ Planning:
+   Buffers: shared hit=20
+ Planning Time: 0.031 ms
+ Execution Time: 0.024 ms
+(8 satır)
+
+-- the plan the planner rejected, forced for comparison (enable_seqscan off)
+BEGIN
+SET
+                                                             QUERY PLAN                                                             
+------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using customer_email_lower_key on customer  (cost=0.14..8.16 rows=1 width=17) (actual time=0.004..0.004 rows=0 loops=1)
+   Index Cond: (lower(email) = 'ayse.yilmaz@example.com'::text)
+   Buffers: shared hit=1
+ Planning Time: 0.006 ms
+ Execution Time: 0.005 ms
+(5 satır)
+
+ROLLBACK
