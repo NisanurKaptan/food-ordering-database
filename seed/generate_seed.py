@@ -865,15 +865,23 @@ for po, info in po_info.items():
         l = po_lines[(po, no)]
         rows["po_line"].append((po, no, ing_id[l["ing"]], l["qty"], l["price"]))
 
+# An order is written with subtotal 0 and discount 0. The line trigger
+# (order_line_subtotal) builds the subtotal from the lines; the discount is set
+# afterwards by one UPDATE, as place_order does in the live system. Written with
+# its discount first, an order would break the CHECK discount <= subtotal +
+# delivery_fee whenever the trigger has seen only some of its lines.
+discount_rows = []
 for o in orders.values():
     status = o["status"]
     rows["customer_order"].append((
         o["id"], o["customer"]["id"], o["addr"], branch_id[o["branch"]],
         o["camp"]["id"] if o["camp"] else None, o["courier"], status, o["created"],
         o["placed"], o["promised"], o["dispatched"], o["delivered"],
-        o["fee"], o["subtotal"], o["discount"]))
+        o["fee"], D("0.00"), D("0.00")))
     for no, (m, qty, price) in enumerate(o["lines"], 1):
         rows["order_line"].append((o["id"], no, menu_id[m], qty, price))
+    if o["discount"] != 0:
+        discount_rows.append((o["id"], o["discount"]))
 
 reserved_rows = [(branch_id[b], ing_id[i], q3(v)) for (b, i), v in reserved.items() if v != 0]
 
@@ -954,8 +962,15 @@ managers = [r for r in rows["employee"] if r[2] is None]
 insert(out, "employee", managers + [r for r in rows["employee"] if r[2] is not None])
 for table in ["courier", "cook", "courier_shift", "customer", "customer_address", "category", "menu_item",
               "ingredient", "recipe_line", "prep_recipe_line", "supplier", "supplier_offer", "branch_stock",
-              "purchase_order", "po_line", "prep_batch", "campaign", "customer_order", "order_line", "payment",
-              "refund", "wallet_transaction", "review"]:
+              "purchase_order", "po_line", "prep_batch", "campaign", "customer_order", "order_line"]:
+    insert(out, table, rows[table])
+# Discounts after the lines (see discount_rows above), before the payments:
+# the payment trigger compares each payment with the order total.
+out.append("-- Campaign discounts, set once every line is in and the subtotal is complete.")
+out.append("UPDATE customer_order o SET discount = v.discount FROM (VALUES\n" +
+           ",\n".join(f"  ({i}, {d})" for i, d in discount_rows) +
+           "\n) AS v(order_id, discount)\nWHERE o.order_id = v.order_id;")
+for table in ["payment", "refund", "wallet_transaction", "review"]:
     insert(out, table, rows[table])
 out.append("\n-- Stock ledger in time order; trigger stock_movement_apply builds branch_stock.on_hand from it.")
 insert(out, "stock_movement", rows["stock_movement"])
