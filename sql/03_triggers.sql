@@ -164,8 +164,12 @@ FOR EACH ROW EXECUTE FUNCTION trg_order_line_price();
 -- update twice gives the same result (idempotent).
 -- OLD is NULL for an INSERT and NEW is NULL for a DELETE, so IN (OLD, NEW)
 -- covers every case, including a line moved to another order.
+-- SECURITY DEFINER (owner food_admin, sql/05_security.sql): an order clerk
+-- edits lines but has no UPDATE on customer_order; only this trigger may set
+-- the subtotal.
 CREATE FUNCTION trg_order_line_subtotal() RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = food, pg_temp
 AS $$
 BEGIN
@@ -229,8 +233,11 @@ EXECUTE FUNCTION trg_audit_change('employee_id', 'monthly_wage');
 -- cannot do it. Two sessions could each see room for one more payment and both
 -- insert it. Locking the order row first makes the second session wait until
 -- the first commits; it then counts the first payment too.
+-- SECURITY DEFINER (owner food_admin): FOR UPDATE needs UPDATE privilege on
+-- the locked table, which the clerk roles that record payments do not have.
 CREATE FUNCTION trg_payment_within_total() RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = food, pg_temp
 AS $$
 DECLARE
@@ -263,6 +270,7 @@ FOR EACH ROW EXECUTE FUNCTION trg_payment_within_total();
 -- never exceed what was paid" holds for each payment and therefore for the order.
 CREATE FUNCTION trg_refund_within_payment() RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = food, pg_temp
 AS $$
 DECLARE

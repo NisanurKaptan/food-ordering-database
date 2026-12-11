@@ -8,6 +8,10 @@
 --     dispatch_order(order_id, courier_id)                         (BR5)
 --     receive_purchase_order_line(po_line_id, quantity)            (BR8, BR6)
 --     complete_prep_batch(batch_id)                                (BR7, BR6)
+--   Helper procedures (not required by the scenario; they let Part I grant
+--   no UPDATE on customer_order.status and no write on the stock tables):
+--     cancel_order(order_id), start_preparing(order_id), deliver_order(order_id),
+--     record_stock_change(branch_id, ingredient_id, kind, quantity, note)
 
 SET search_path = food;
 
@@ -472,4 +476,121 @@ BEGIN
 
   RAISE NOTICE 'prep batch % completed in %: % x %, % % added',
     p_batch_id, v_branch, b.batches, v_ing.code, (v_ing.batch_yield * b.batches)::quantity, v_ing.unit;
+END $$;
+
+-- ===========================================================================
+-- Helper procedures
+-- ===========================================================================
+-- Why they exist: if a clerk role had UPDATE on customer_order.status, it could
+-- move an order from CART to PLACED with a plain UPDATE: trigger 2 allows that
+-- transition, and nothing would be reserved. A privilege can allow or deny a
+-- column, but not one transition of it. So no clerk role gets UPDATE on the
+-- status (Part I); each actor gets EXECUTE on the procedure for its own step.
+-- Trigger 2 still checks every transition.
+
+-- Order clerk: cancel an order in CART or PLACED (BR3). Trigger 2's effects
+-- release the reservation of a PLACED order.
+CREATE PROCEDURE cancel_order(p_order_id integer)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = food, pg_temp
+AS $$
+DECLARE
+  v_status order_status;
+BEGIN
+  SELECT status INTO v_status FROM customer_order WHERE order_id = p_order_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'order % does not exist', p_order_id;
+  END IF;
+  IF v_status NOT IN ('CART', 'PLACED') THEN
+    RAISE EXCEPTION 'order % is % and cannot be cancelled (only an order in CART or PLACED can)', p_order_id, v_status;
+  END IF;
+  UPDATE customer_order SET status = 'CANCELLED' WHERE order_id = p_order_id;
+  RAISE NOTICE 'order % cancelled (was %)', p_order_id, v_status;
+END $$;
+
+-- Kitchen clerk: PLACED -> PREPARING. Trigger 2's effects turn the reservation
+-- into ORDER_USAGE movements.
+CREATE PROCEDURE start_preparing(p_order_id integer)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = food, pg_temp
+AS $$
+DECLARE
+  v_status order_status;
+BEGIN
+  SELECT status INTO v_status FROM customer_order WHERE order_id = p_order_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'order % does not exist', p_order_id;
+  END IF;
+  IF v_status <> 'PLACED' THEN
+    RAISE EXCEPTION 'order % is % and cannot go to the kitchen (only a PLACED order can)', p_order_id, v_status;
+  END IF;
+  UPDATE customer_order SET status = 'PREPARING' WHERE order_id = p_order_id;
+  RAISE NOTICE 'order % is being prepared', p_order_id;
+END $$;
+
+-- Dispatcher: ON_THE_WAY -> DELIVERED, recording the delivery time.
+CREATE PROCEDURE deliver_order(p_order_id integer)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = food, pg_temp
+AS $$
+DECLARE
+  v_status order_status;
+BEGIN
+  SELECT status INTO v_status FROM customer_order WHERE order_id = p_order_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'order % does not exist', p_order_id;
+  END IF;
+  IF v_status <> 'ON_THE_WAY' THEN
+    RAISE EXCEPTION 'order % is % and cannot be delivered (only an order ON_THE_WAY can)', p_order_id, v_status;
+  END IF;
+  UPDATE customer_order SET status = 'DELIVERED', delivered_at = now() WHERE order_id = p_order_id;
+  RAISE NOTICE 'order % delivered', p_order_id;
+END $$;
+
+-- Kitchen clerk: waste (negative) and stock-count adjustments (either sign).
+-- Receipts, order usage and prep movements come only from their procedures.
+-- Stock that is reserved for placed orders cannot be written off: on hand may
+-- not drop below reserved.
+CREATE PROCEDURE record_stock_change(p_branch_id integer, p_ingredient_id integer,
+                                     p_kind movement_kind, p_quantity quantity, p_note text)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = food, pg_temp
+AS $$
+DECLARE
+  s       branch_stock%ROWTYPE;
+  v_code  text;
+  v_unit  unit_kind;
+  v_bcode text;
+BEGIN
+  IF p_kind NOT IN ('WASTE', 'ADJUSTMENT') THEN
+    RAISE EXCEPTION 'record_stock_change records WASTE or ADJUSTMENT only, not % (that movement belongs to its own procedure)', p_kind;
+  END IF;
+  IF p_quantity IS NULL OR p_quantity = 0 OR (p_kind = 'WASTE' AND p_quantity > 0) THEN
+    RAISE EXCEPTION 'a % needs a % quantity, got %', p_kind,
+      CASE p_kind WHEN 'WASTE' THEN 'negative' ELSE 'non-zero' END, p_quantity;
+  END IF;
+
+  SELECT * INTO s FROM branch_stock
+   WHERE branch_id = p_branch_id AND ingredient_id = p_ingredient_id FOR UPDATE;
+  SELECT code, unit INTO v_code, v_unit FROM ingredient WHERE ingredient_id = p_ingredient_id;
+  SELECT code INTO v_bcode FROM branch WHERE branch_id = p_branch_id;
+  IF NOT FOUND OR v_code IS NULL THEN
+    RAISE EXCEPTION 'branch % or ingredient % does not exist', p_branch_id, p_ingredient_id;
+  END IF;
+  IF s.branch_id IS NULL THEN
+    RAISE EXCEPTION 'branch % has no stock row for ingredient %', v_bcode, v_code;
+  END IF;
+  IF s.on_hand + p_quantity < s.reserved THEN
+    RAISE EXCEPTION 'insufficient stock for ingredient % in %: on hand % %, reserved % %, cannot change by % %',
+      v_code, v_bcode, s.on_hand, v_unit, s.reserved, v_unit, p_quantity, v_unit;
+  END IF;
+
+  INSERT INTO stock_movement (branch_id, ingredient_id, kind, quantity, moved_at, note)
+  VALUES (p_branch_id, p_ingredient_id, p_kind, p_quantity, now(), p_note);
+  RAISE NOTICE '% of % % for % in %: on hand now % %',
+    p_kind, p_quantity, v_unit, v_code, v_bcode, s.on_hand + p_quantity, v_unit;
 END $$;
