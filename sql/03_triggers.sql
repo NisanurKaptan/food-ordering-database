@@ -48,7 +48,7 @@ SET search_path = food, pg_temp
 AS $$
 BEGIN
   RAISE EXCEPTION 'stock movement % cannot be % (the stock ledger is append-only; insert an ADJUSTMENT instead)',
-    OLD.movement_id, lower(TG_OP)
+    OLD.movement_id, CASE TG_OP WHEN 'UPDATE' THEN 'updated' ELSE 'deleted' END
     USING ERRCODE = 'restrict_violation';
 END $$;
 
