@@ -177,6 +177,9 @@ The experiment creates its own test customer and deletes it at the end.
 - `normalization/b3_zone_courier_check.sql` — B3: the FD lost by the BCNF
   decomposition, and the constraints that enforce both FDs (rolled back):
   `psql -X -v ON_ERROR_STOP=1 -d cmpe351_food -f normalization/b3_zone_courier_check.sql`
+
+  Both check scripts stop with exit status 3 when a result differs from the
+  expected one, and with 0 when every check passes.
 - `docs/ER.pdf` — ER diagram (Chen notation); source `docs/er/er_v1.puml`,
   text version and modelling decisions in `docs/er-model.md`. Rebuild with:
   `PLANTUML_LIMIT_SIZE=8192 plantuml -tsvg docs/er/er_v1.puml && rsvg-convert -f pdf -o docs/ER.pdf docs/er/er_v1.svg`

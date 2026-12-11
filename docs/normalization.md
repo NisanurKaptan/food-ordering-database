@@ -263,6 +263,10 @@ SELECT 'join minus R (spurious rows)', count(*)
 FROM (SELECT * FROM r_joined EXCEPT ALL SELECT * FROM r) x;
 ```
 
+The FD, lossless-join, phone and lossy-contrast results are also asserted: a
+difference from the expected value raises an exception, and the `psql` command
+ends with exit status 3. The row counts per relation are only printed.
+
 Results (PostgreSQL 17.11):
 
 | Check | Result |

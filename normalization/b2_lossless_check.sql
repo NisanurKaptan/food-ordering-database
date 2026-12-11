@@ -9,6 +9,12 @@
 --   section 3: 0 rows in both EXCEPT ALL directions        (lossless)
 --   section 4: 0 customers whose phone set changed
 --   section 5: 0 rows missing but 4 spurious rows           (a lossy design, for contrast)
+--
+-- Every section above ends with a DO block that raises an exception when the
+-- result differs from the expected one; psql then stops with exit status 3.
+-- Exit status 0 means every check passed.
+
+\set ON_ERROR_STOP on
 
 BEGIN;
 
@@ -50,6 +56,7 @@ INSERT INTO legacy_orders VALUES
  (1005,'2026-04-12 12:30','KDK','Kadıköy','C001','Ayşe Yılmaz','0216 555 10 10, 0532 555 20 20','Moda',   25.00,'K07','Emre Aksoy', 'KNF','Künefe',      150.00,150.00,1);
 
 \echo '== 0. The sample satisfies F1-F7 (violations must be 0)'
+CREATE TEMP VIEW fd_violations AS
 SELECT 'F1' AS fd, count(*) AS violations FROM (SELECT order_no FROM legacy_orders GROUP BY order_no
        HAVING count(DISTINCT (order_time, branch_code, customer_no, delivery_district, courier_id)) > 1) v
 UNION ALL
@@ -70,6 +77,20 @@ SELECT 'F6', count(*) FROM (SELECT item_code FROM legacy_orders GROUP BY item_co
 UNION ALL
 SELECT 'F7', count(*) FROM (SELECT order_no, item_code FROM legacy_orders GROUP BY order_no, item_code
        HAVING count(DISTINCT (unit_price, quantity)) > 1) v;
+
+SELECT * FROM fd_violations ORDER BY fd;
+
+DO $$
+DECLARE
+  v_bad text;
+BEGIN
+  SELECT string_agg(fd || '=' || violations, ', ' ORDER BY fd) INTO v_bad
+    FROM fd_violations WHERE violations <> 0;
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL section 0: the sample violates %', v_bad;
+  END IF;
+  RAISE NOTICE 'PASS section 0: the sample satisfies F1-F7';
+END $$;
 
 -- ---------------------------------------------------------------------------
 -- 1. First normal form: phones move to their own relation, R keeps 15 columns.
@@ -125,13 +146,29 @@ CREATE TEMP VIEW r_joined AS
                      AND d.delivery_district = o.delivery_district;
 
 \echo '== 3. Lossless check (both counts must be 0)'
+CREATE TEMP VIEW lossless_diff AS
 SELECT 'R minus join (rows lost)'       AS direction, count(*) AS row_count
 FROM (SELECT * FROM r EXCEPT ALL SELECT * FROM r_joined) x
 UNION ALL
 SELECT 'join minus R (spurious rows)', count(*)
 FROM (SELECT * FROM r_joined EXCEPT ALL SELECT * FROM r) x;
 
+SELECT * FROM lossless_diff ORDER BY direction DESC;
+
+DO $$
+DECLARE
+  v_bad text;
+BEGIN
+  SELECT string_agg(direction || '=' || row_count, ', ' ORDER BY direction DESC) INTO v_bad
+    FROM lossless_diff WHERE row_count <> 0;
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL section 3: the decomposition is not lossless: %', v_bad;
+  END IF;
+  RAISE NOTICE 'PASS section 3: the join returns exactly R';
+END $$;
+
 \echo '== 4. Phone numbers survive the 1NF step (must be 0)'
+CREATE TEMP VIEW phone_diff AS
 SELECT count(*) AS customers_with_changed_phones
 FROM (SELECT DISTINCT customer_no, customer_phones FROM legacy_orders) l
 WHERE (SELECT array_agg(trim(p) ORDER BY trim(p))
@@ -139,6 +176,19 @@ WHERE (SELECT array_agg(trim(p) ORDER BY trim(p))
       IS DISTINCT FROM
       (SELECT array_agg(cp.phone ORDER BY cp.phone)
        FROM customer_phone cp WHERE cp.customer_no = l.customer_no);
+
+SELECT * FROM phone_diff;
+
+DO $$
+DECLARE
+  v_n bigint;
+BEGIN
+  SELECT customers_with_changed_phones INTO v_n FROM phone_diff;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'FAIL section 4: the phone set of % customers changed', v_n;
+  END IF;
+  RAISE NOTICE 'PASS section 4: every phone number survives the 1NF step';
+END $$;
 
 -- ---------------------------------------------------------------------------
 -- 5. Contrast: a lossy design. The fee table forgets the branch, so it is joined
@@ -160,10 +210,29 @@ CREATE TEMP VIEW r_joined_lossy AS
   JOIN district_fee_lossy d ON d.delivery_district = o.delivery_district;
 
 \echo '== 5. Lossy contrast (expected: 0 lost, 4 spurious)'
+CREATE TEMP VIEW lossy_diff AS
 SELECT 'R minus join (rows lost)'       AS direction, count(*) AS row_count
 FROM (SELECT * FROM r EXCEPT ALL SELECT * FROM r_joined_lossy) x
 UNION ALL
 SELECT 'join minus R (spurious rows)', count(*)
 FROM (SELECT * FROM r_joined_lossy EXCEPT ALL SELECT * FROM r) x;
+
+SELECT * FROM lossy_diff ORDER BY direction DESC;
+
+-- Here a difference is expected. It proves that the comparison used in section 3
+-- does detect a lossy join, so the zeros there are not empty results by accident.
+DO $$
+DECLARE
+  v_lost     bigint;
+  v_spurious bigint;
+BEGIN
+  SELECT row_count INTO STRICT v_lost     FROM lossy_diff WHERE direction LIKE 'R minus join%';
+  SELECT row_count INTO STRICT v_spurious FROM lossy_diff WHERE direction LIKE 'join minus R%';
+  IF (v_lost, v_spurious) IS DISTINCT FROM (0::bigint, 4::bigint) THEN
+    RAISE EXCEPTION 'FAIL section 5: expected 0 lost and 4 spurious rows, got % and %',
+      v_lost, v_spurious;
+  END IF;
+  RAISE NOTICE 'PASS section 5: the lossy design is detected (0 lost, 4 spurious)';
+END $$;
 
 ROLLBACK;

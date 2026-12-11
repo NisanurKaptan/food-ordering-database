@@ -12,6 +12,11 @@
 -- Expected output:
 --   section 1: the BCNF tables accept a second KDK courier for Moda; 1 violating group
 --   section 2: PASS for every test; each rejection names the constraint that fired
+--
+-- A result that differs from the expected one raises an exception; psql then
+-- stops with exit status 3. Exit status 0 means every check passed.
+
+\set ON_ERROR_STOP on
 
 BEGIN;
 
@@ -43,11 +48,29 @@ INSERT INTO district_courier VALUES
 INSERT INTO district_courier VALUES ('Moda','K09');
 
 \echo '== 1. BCNF tables: (district, branch) pairs with more than one courier (G1 broken)'
+CREATE TEMP VIEW g1_violations AS
 SELECT d.district, c.branch_code, string_agg(d.courier_id, ', ' ORDER BY d.courier_id) AS couriers
 FROM district_courier d
 JOIN courier_branch c USING (courier_id)
 GROUP BY d.district, c.branch_code
 HAVING count(*) > 1;
+
+SELECT * FROM g1_violations;
+
+-- The violation is expected: exactly one group, Moda/KDK with K07 and K09.
+DO $$
+DECLARE
+  v_got text;
+BEGIN
+  SELECT string_agg(format('(%s, %s: %s)', district, branch_code, couriers), ' '
+                    ORDER BY district, branch_code) INTO v_got
+    FROM g1_violations;
+  IF v_got IS DISTINCT FROM '(Moda, KDK: K07, K09)' THEN
+    RAISE EXCEPTION 'FAIL section 1: expected (Moda, KDK: K07, K09), got %',
+      coalesce(v_got, 'no violation');
+  END IF;
+  RAISE NOTICE 'PASS section 1: the BCNF tables accept the G1 violation %', v_got;
+END $$;
 
 -- ---------------------------------------------------------------------------
 -- 2. Chosen design: keep the 3NF table and enforce both FDs with constraints.
@@ -75,8 +98,9 @@ INSERT INTO courier VALUES ('K07','KDK'), ('K09','KDK'), ('K12','BJK');
 INSERT INTO zone_courier VALUES
   ('Moda','KDK','K07'), ('Üsküdar','KDK','K09'), ('Üsküdar','BJK','K12'), ('Ortaköy','BJK','K12');
 
--- Tries one insert and prints PASS only if it is rejected by the expected
--- constraint (or accepted, when expected_constraint is NULL).
+-- Tries one insert and prints PASS if it is rejected by the expected constraint
+-- (or accepted, when expected_constraint is NULL). Any other outcome raises an
+-- exception.
 -- Every test is independent: the inner block is a savepoint, and an accepted row
 -- is undone too (by raising 'undo'), so no test sees rows from an earlier one.
 CREATE FUNCTION pg_temp.expect(test_name text, v_district text, v_branch text,
@@ -99,7 +123,7 @@ BEGIN
     RAISE NOTICE 'PASS %: (%, %, %) %', test_name, v_district, v_branch, v_courier,
       coalesce('rejected by ' || fired, 'accepted');
   ELSE
-    RAISE NOTICE 'FAIL %: (%, %, %) expected %, got %', test_name, v_district, v_branch,
+    RAISE EXCEPTION 'FAIL %: (%, %, %) expected %, got %', test_name, v_district, v_branch,
       v_courier, coalesce(expected_constraint, 'accepted'), coalesce(fired, 'accepted');
   END IF;
 END $$;
