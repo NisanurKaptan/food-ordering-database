@@ -112,20 +112,23 @@ design decision of this project.
 
 ## 4. Business rules and where they are enforced
 
-The table below is the **planned** enforcement. It will be checked against
-the implementation and the tests in the Final.
+The table below shows where each rule is enforced in the Final build and
+where it is tested. `sql/20_tests.sql` has one section per rule (BR1–BR11);
+`sql/21_security_tests.sql` tests BR12. The M2 version of this table listed
+the planned enforcement; the implementation follows it, with the differences
+noted in the table.
 
-| Rule | Summary | Planned enforcement |
-| --- | --- | --- |
-| BR1 | Stock on hand per ingredient and branch is never negative. | `CHECK (on_hand >= 0)` on the current-stock table, which is updated only by trigger 1 from `stock_movement`. |
-| BR2 | An order is placed only if every ingredient it needs is available; placing reserves it. | Procedure `place_order`: computes needs with `order_requirements`, locks the stock rows (`SELECT … FOR UPDATE`), rejects a shortage with a clear message, and raises `reserved`. |
-| BR3 | Status moves only CART → PLACED → PREPARING → ON_THE_WAY → DELIVERED; CANCELLED only from CART or PLACED, releasing reservations. | Enum type for the status; trigger 2 rejects any other transition; cancelling releases the reservations. |
-| BR4 | Order lines keep their unit price and the order keeps its delivery fee. | `order_line.unit_price NOT NULL` and `customer_order.delivery_fee NOT NULL`; trigger 3 fills `unit_price` from the menu price; `place_order` copies the fee. |
-| BR5 | A courier carries at most 3 orders at once, only during an open shift at the order's branch. | Procedure `dispatch_order`: locks the courier row, then counts open deliveries and checks the shift. The lock prevents the write skew of concurrency experiment 4. |
-| BR6 | Every stock change is a ledger row; current stock equals the sum of movements. | `stock_movement` ledger; trigger 1 updates current stock; clerk roles have no direct `UPDATE` on the current-stock table. |
-| BR7 | Completing N prep batches consumes and produces stock, all or nothing. | Procedure `complete_prep_batch`, one transaction. |
-| BR8 | A purchase order line is never received beyond the ordered quantity. | `CHECK (received_qty <= ordered_qty)` and procedure `receive_purchase_order_line`. |
-| BR9 | Order total = (lines − discount + fee) × 1.20; payments ≤ total; refunds ≤ paid. | Trigger 3 keeps subtotal and total up to date; triggers on payments and refunds check the sums. |
-| BR10 | Referenced customers, suppliers, menu items and ingredients cannot be deleted; deleting a CART order deletes its lines. | Foreign keys `ON DELETE RESTRICT`; `order_line → customer_order ON DELETE CASCADE`; a trigger allows deleting an order only in CART. |
-| BR11 | Menu price and wage changes are logged with old value, new value, user and time. | Trigger 4 writes `jsonb` old/new values, `current_user` and `now()` to `audit_log`. |
-| BR12 | Only support agents and administrators read customers' phone and e-mail. | Column privileges; other roles read `v_customer_directory`, which hides the e-mail and masks the phone. |
+| Rule | Summary | Enforcement | Tested in |
+| --- | --- | --- | --- |
+| BR1 | Stock on hand per ingredient and branch is never negative. | `CHECK` constraints `branch_stock_on_hand_not_negative` and `branch_stock_reserved_within_on_hand`; `branch_stock` is changed only by trigger `stock_movement_apply` from the ledger. | 20_tests BR1 |
+| BR2 | An order is placed only if every ingredient it needs is available; placing reserves it. | Procedure `place_order`: needs from `order_requirements`, one conditional `UPDATE … SET reserved = reserved + need WHERE on_hand - reserved >= need` per ingredient, in `ingredient_id` order (instead of the planned `SELECT … FOR UPDATE`: the check and the write are one statement). A shortage raises a message naming the ingredient. | 20_tests BR2; concurrency G2.3 |
+| BR3 | Status moves only CART → PLACED → PREPARING → ON_THE_WAY → DELIVERED; CANCELLED only from CART or PLACED, releasing reservations. | Enum `order_status`; trigger `order_status_check` rejects other transitions; trigger `order_status_effects` releases reservations on cancel and turns them into `ORDER_USAGE` movements when preparing starts. Clerk roles change status only through procedures. | 20_tests BR3 |
+| BR4 | Order lines keep their unit price and the order keeps its delivery fee. | `NOT NULL` columns; trigger `order_line_price` fills `unit_price` from the menu price; `place_order` copies the zone's fee. | 20_tests BR4 |
+| BR5 | A courier carries at most 3 orders at once, only during an open shift at the order's branch. | Procedure `dispatch_order`: locks the courier row, then checks branch, open shift and the count of `ON_THE_WAY` orders. | 20_tests BR5; concurrency G2.4 |
+| BR6 | Every stock change is a ledger row; current stock equals the sum of movements. | Ledger `stock_movement`; trigger `stock_movement_apply` updates `branch_stock`; trigger `stock_movement_immutable` rejects `UPDATE`/`DELETE`; no role but `food_admin` writes `branch_stock`. | 20_tests BR6; `perf/generate_perf_data.sql` checks it after 320,000 rows |
+| BR7 | Completing N prep batches consumes and produces stock, all or nothing. | Procedure `complete_prep_batch`: `PREP_OUT` movements per recipe line, then `PREP_IN`; a shortage aborts the whole call. | 20_tests BR7 (rollback shown) |
+| BR8 | A purchase order line is never received beyond the ordered quantity. | `CHECK` `po_line_received_within_ordered` and procedure `receive_purchase_order_line` (clear message, PO status update). | 20_tests BR8 |
+| BR9 | Order total = (lines − discount + fee) × 1.20; payments ≤ total; refunds ≤ paid. | Generated column `total`; trigger `order_line_subtotal` recomputes the subtotal; triggers `payment_within_total` and `refund_within_payment` lock the parent row and check the sums. | 20_tests BR9 |
+| BR10 | Referenced customers, suppliers, menu items and ingredients cannot be deleted; deleting a CART order deletes its lines. | Foreign keys `ON DELETE RESTRICT`; `order_line → customer_order ON DELETE CASCADE`; trigger `order_delete_only_cart`. | 20_tests BR10 |
+| BR11 | Menu price and wage changes are logged with old value, new value, user and time. | Triggers `menu_item_price_audit` and `employee_wage_audit` (one generic function) write `jsonb` old/new values, `current_user` and `now()` to `audit_log`. | 20_tests BR11 |
+| BR12 | Only support agents and administrators read customers' phone and e-mail. | Column privileges (`docs/security.md`); other roles read `v_customer_directory`, which hides the e-mail and masks the phone. | 21_security_tests |

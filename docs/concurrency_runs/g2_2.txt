@@ -1,0 +1,33 @@
+  0.0s  --------- step A1
+  0.0s  A         SET
+  0.0s  A         INSERT 0 1
+  0.0s  A         [A1] test customer 142 created with 500.00 in the wallet
+  1.5s  --------- step B2
+  1.5s        B   SET
+  1.6s        B   BEGIN
+  1.6s        B   [B2] B (REPEATABLE READ) reads balance 500.00
+  3.1s  --------- step A3
+  3.1s  A         BEGIN
+  3.1s  A         [A3] A (REPEATABLE READ) reads balance 500.00
+  4.6s  --------- step B4
+  4.6s        B   [B4] B: check 400 <= 500.00 passes on its snapshot
+  6.1s  --------- step A5
+  6.1s  A         UPDATE 1
+  6.1s  A         [A5] A: check passed, balance set to 500.00 - 300
+  7.6s  --------- step B6
+  9.2s  --------- step A7
+  9.2s  A         COMMIT
+  9.2s  A         [A7] A committed
+  9.2s        B   psql:b:14: ERROR:  could not serialize access due to concurrent update
+  9.2s        B   [B6] B: UPDATE finished (see the line above: error or UPDATE 1)
+ 10.7s  --------- step B8
+ 10.7s        B   ROLLBACK
+ 10.7s        B   [B8] B rolled back; the application retries the whole payment
+ 12.2s  --------- step B9
+ 12.2s        B   BEGIN
+ 12.2s        B   [B9] retry: balance 200.00 is less than 400, payment rejected
+ 12.2s        B   COMMIT
+ 12.2s        B   [B9] final balance 200.00
+ 13.7s  --------- step A11
+ 13.7s  A         DELETE 1
+ 13.7s  A         [A11] test customer deleted

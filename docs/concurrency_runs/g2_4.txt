@@ -1,0 +1,97 @@
+  0.0s  --------- step A1
+  0.0s  A         SET
+  0.0s  A         SET
+  0.0s  A         CREATE TABLE
+  0.1s  A         DO
+  0.1s  A         SET
+  0.1s  A          part | courier_id | order_a | order_b | carrying 
+  0.1s  A         ------+------------+---------+---------+----------
+  0.1s  A             1 |          6 |    5495 |    5496 |        2
+  0.1s  A             2 |          7 |    5499 |    5500 |        2
+  0.1s  A             3 |          8 |    5502 |    5503 |        2
+  0.1s  A             4 |          9 |    5505 |    5506 |        2
+  0.1s  A         (4 rows)
+  0.1s  A         
+  1.6s  --------- step B2
+  1.6s        B   SET
+  1.6s        B   BEGIN
+  1.6s        B   [B2] READ COMMITTED: B counts 2 orders for courier 6
+  3.1s  --------- step A3
+  3.1s  A         BEGIN
+  3.1s  A         [A3] READ COMMITTED: A counts 2 orders for courier 6
+  4.6s  --------- step B4
+  4.6s        B   UPDATE 1
+  4.6s        B   [B4] B: 2 < 3, order 5496 assigned to courier 6
+  6.1s  --------- step A5
+  6.1s  A         UPDATE 1
+  6.1s  A         [A5] A: 2 < 3, order 5495 assigned to courier 6
+  7.7s  --------- step B6
+  7.7s        B   COMMIT
+  7.7s        B   [B6] B committed; courier 6 now carries 3 orders
+  9.2s  --------- step A7
+  9.2s  A         COMMIT
+  9.2s  A         [A7] A committed
+ 10.7s  --------- step B8
+ 10.7s        B   BEGIN
+ 10.7s        B   [B8] SERIALIZABLE: B counts 2 orders for courier 7
+ 12.2s  --------- step A9
+ 12.2s  A         BEGIN
+ 12.2s  A         [A9] SERIALIZABLE: A counts 2 orders for courier 7
+ 13.8s  --------- step B10
+ 13.8s        B   UPDATE 1
+ 13.8s        B   [B10] B: 2 < 3, order 5500 assigned to courier 7
+ 15.3s  --------- step A11
+ 15.3s  A         UPDATE 1
+ 15.3s  A         [A11] A: 2 < 3, order 5499 assigned to courier 7
+ 16.8s  --------- step A13
+ 16.8s  A         COMMIT
+ 16.8s  A         [A13] A: COMMIT finished (see the line above)
+ 18.3s  --------- step B14
+ 18.3s        B   psql:b:32: ERROR:  could not serialize access due to read/write dependencies among transactions
+ 18.3s        B   DETAIL:  Reason code: Canceled on identification as a pivot, during commit attempt.
+ 18.3s        B   HINT:  The transaction might succeed if retried.
+ 18.3s        B   [B14] B: COMMIT finished (see the line above); courier 7 carries 3 orders
+ 19.9s  --------- step A15
+ 19.9s  A         BEGIN
+ 19.9s  A         [A15] REPEATABLE READ: A counts 2 orders for courier 8
+ 21.4s  --------- step B16
+ 21.4s        B   BEGIN
+ 21.4s        B   [B16] REPEATABLE READ: B counts 2 orders for courier 8
+ 22.9s  --------- step A17
+ 22.9s  A         UPDATE 1
+ 22.9s  A         [A17] A: 2 < 3, order 5502 assigned to courier 8
+ 24.4s  --------- step B18
+ 24.5s        B   UPDATE 1
+ 24.5s        B   [B18] B: 2 < 3, order 5503 assigned to courier 8
+ 26.0s  --------- step A19
+ 26.0s  A         COMMIT
+ 26.0s  A         [A19] A committed
+ 27.5s  --------- step B20
+ 27.5s        B   COMMIT
+ 27.5s        B   [B20] B committed; courier 8 now carries 4 orders
+ 29.0s  --------- step A21
+ 29.0s  A         BEGIN
+ 29.0s  A         psql:a:119: NOTICE:  order 5505 dispatched with courier 9 (Tolga Kara), who now carries 3 orders
+ 29.0s  A         CALL
+ 29.0s  A         [A21] A dispatched order 5505 and holds the courier row lock
+ 30.6s  --------- step B22
+ 30.6s        B   BEGIN
+ 32.1s  --------- step A23
+ 32.1s  A         COMMIT
+ 32.1s  A         [A23] A committed
+ 32.1s        B   psql:b:54: ERROR:  courier 9 (Tolga Kara) already carries 3 orders (at most 3)
+ 32.1s        B   CONTEXT:  PL/pgSQL function dispatch_order(integer,integer) line 45 at RAISE
+ 32.1s        B   [B22] B: dispatch_order finished (see the line above)
+ 33.6s  --------- step B24
+ 33.6s        B   ROLLBACK
+ 33.6s        B   [B24] B rolled back
+ 35.1s  --------- step A25
+ 35.1s  A          part | courier_id | carrying 
+ 35.1s  A         ------+------------+----------
+ 35.1s  A             1 |          6 |        4
+ 35.1s  A             2 |          7 |        3
+ 35.1s  A             3 |          8 |        4
+ 35.1s  A             4 |          9 |        3
+ 35.1s  A         (4 rows)
+ 35.1s  A         
+ 35.1s  A         [A25] BR5 allows at most 3

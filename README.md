@@ -147,6 +147,15 @@ Kept out of the main build so the build stays fast.
 psql -v ON_ERROR_STOP=1 -d cmpe351_food -f perf/generate_perf_data.sql
 ```
 
+It adds 320,000 stock movements (about 20 s). Then the index experiments
+(each "before" plan drops an index inside a transaction that is rolled back):
+
+```bash
+psql -X -d cmpe351_food -f perf/explain_experiments.sql
+```
+
+Results and plans: `docs/performance.md`, raw output `docs/explain_output.txt`.
+
 ## Concurrency experiments
 
 Each experiment uses two `psql` sessions. Run `concurrency/g2_N_session_a.sql` and
@@ -164,8 +173,24 @@ Timelines with the real output: `docs/concurrency.md`.
 | G2.1a | Two wallet payments (300 + 400 TRY from 500 TRY), read–check–write in READ COMMITTED | Lost update: both succeed, final balance 100.00 |
 | G2.1b | Same with `SELECT … FOR UPDATE` | Second payment waits, reads 200.00, is rejected; balance 200.00 |
 | G2.1c | Same with one `UPDATE … WHERE wallet_balance >= amount` | Second update changes 0 rows and is rejected; balance 200.00 |
+| G2.2 | G2.1a under REPEATABLE READ | Second payment: `could not serialize access due to concurrent update`; the retry reads 200.00 and is rejected |
+| G2.3a | Two orders reserve BEEF-MINCE and PIDE-DOUGH in opposite order | `deadlock detected`; one transaction is aborted |
+| G2.3b | Both orders through `place_order` (locks in `ingredient_id` order) | Second order waits, then is placed; no deadlock |
+| G2.4a/c | Two dispatchers give a courier carrying 2 one more order each, READ COMMITTED / REPEATABLE READ | Write skew: both succeed, the courier carries 4 |
+| G2.4b | Same, SERIALIZABLE | Second `COMMIT` fails: `could not serialize access due to read/write dependencies` |
+| G2.4d | Both through `dispatch_order` (courier row locked) | Second dispatch waits, counts 3 and is rejected |
 
-The experiment creates its own test customer and deletes it at the end.
+G2.1 to G2.3 create their own test rows and remove them at the end. G2.4
+commits dispatches and stock movements, and the stock ledger cannot be
+edited back, so it runs in a throw-away copy of the database:
+
+```bash
+createdb -T cmpe351_food cmpe351_food_g2
+concurrency/run_two_sessions.sh concurrency/g2_4_session_a.sql concurrency/g2_4_session_b.sql cmpe351_food_g2
+dropdb cmpe351_food_g2
+```
+
+The complete output of each run is in `docs/concurrency_runs/`.
 
 ## Documents
 
@@ -183,7 +208,9 @@ The experiment creates its own test customer and deletes it at the end.
 - `docs/ER.pdf` — ER diagram (Chen notation); source `docs/er/er_v1.puml`,
   text version and modelling decisions in `docs/er-model.md`. Rebuild with:
   `PLANTUML_LIMIT_SIZE=8192 plantuml -tsvg docs/er/er_v1.puml && rsvg-convert -f pdf -o docs/ER.pdf docs/er/er_v1.svg`
-- `docs/concurrency.md` — concurrency experiments: results table and timelines
+- `docs/security.md` — roles, privilege matrix, security decisions
+- `docs/performance.md` — indexes and EXPLAIN ANALYZE before/after
+- `docs/concurrency.md` — concurrency experiments G2.1–G2.4: results table and timelines
 - `docs/REPORT.pdf` — final report
 
 ## Demo video

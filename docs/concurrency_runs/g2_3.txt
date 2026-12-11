@@ -1,0 +1,55 @@
+  0.0s  --------- step A1
+  0.0s  A         SET
+  0.0s  A         INSERT 0 1
+  0.0s  A         INSERT 0 1
+  0.0s  A         INSERT 0 1
+  0.0s  A         INSERT 0 1
+  0.0s  A         INSERT 0 1
+  0.0s  A         INSERT 0 1
+  0.0s  A         [A1] test orders 5491 (for A) and 5492 (for B) in CART at KDK
+  1.6s  --------- step B2
+  1.6s        B   SET
+  3.1s  --------- step A3
+  3.1s  A         BEGIN
+  3.1s  A         UPDATE 1
+  3.1s  A         [A3] A reserved BEEF-MINCE (row locked)
+  4.6s  --------- step B4
+  4.6s        B   BEGIN
+  4.6s        B   UPDATE 1
+  4.6s        B   [B4] B reserved PIDE-DOUGH (row locked)
+  6.1s  --------- step A5
+  7.7s  --------- step B6
+  8.8s  A         UPDATE 1
+  8.8s  A         [A5] A reserved PIDE-DOUGH
+  8.8s        B   psql:b:15: ERROR:  deadlock detected
+  8.8s        B   DETAIL:  Process 17019 waits for ShareLock on transaction 72832; blocked by process 17018.
+  8.8s        B   Process 17018 waits for ShareLock on transaction 72833; blocked by process 17019.
+  8.8s        B   HINT:  See server log for query details.
+  8.8s        B   CONTEXT:  while updating tuple (345,153) in relation "branch_stock"
+  8.8s        B   [B6] B: second reservation finished (see the line above)
+  9.2s  --------- step A7
+  9.2s  A         ROLLBACK
+  9.2s  A         [A7] A rolled back (part 1 leaves nothing behind)
+ 10.7s  --------- step B8
+ 10.7s        B   ROLLBACK
+ 10.7s        B   [B8] B rolled back
+ 12.2s  --------- step A9
+ 12.2s  A         BEGIN
+ 12.2s  A         psql:a:41: NOTICE:  order 5491 placed at KDK: total 756.00 TRY, promised by 2026-12-11 16:47:07.946827+03
+ 12.2s  A         CALL
+ 12.2s  A         [A9] A placed order 5491 and still holds the stock row locks
+ 13.8s  --------- step B10
+ 13.8s        B   BEGIN
+ 15.3s  --------- step A11
+ 15.3s  A         ROLLBACK
+ 15.3s  A         [A11] A rolled back; its locks are released
+ 15.3s        B   psql:b:23: NOTICE:  order 5492 placed at KDK: total 396.00 TRY, promised by 2026-12-11 16:47:09.470595+03
+ 15.3s        B   CALL
+ 15.3s        B   [B10] B placed order 5492
+ 16.8s  --------- step B12
+ 16.8s        B   ROLLBACK
+ 16.8s        B   [B12] B rolled back
+ 18.3s  --------- step A13
+ 18.4s  A         DELETE 2
+ 18.4s  A         DELETE 1
+ 18.4s  A         [A13] test orders and customer deleted

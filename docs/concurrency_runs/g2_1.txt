@@ -1,0 +1,57 @@
+  0.0s  --------- step A1
+  0.0s  A         SET
+  0.0s  A         INSERT 0 1
+  0.0s  A         [A1] test customer 141 created with 500.00 in the wallet
+  1.5s  --------- step B2
+  1.5s        B   SET
+  1.5s        B   BEGIN
+  1.5s        B   [B2] B reads balance 500.00
+  3.1s  --------- step A3
+  3.1s  A         BEGIN
+  3.1s  A         [A3] A reads balance 500.00
+  4.6s  --------- step B4
+  6.1s  --------- step A5
+  6.1s  A         UPDATE 1
+  6.1s  A         [A5] A: check passed, balance set to 500.00 - 300
+  7.6s  --------- step B6
+  9.1s  --------- step A7
+  9.1s  A         COMMIT
+  9.1s  A         [A7] A committed
+  9.1s        B   UPDATE 1
+  9.1s        B   [B6] B: check passed, balance set to 500.00 - 400
+ 10.7s  --------- step B8
+ 10.7s        B   COMMIT
+ 10.7s        B   [B8] B committed; final balance 100.00 after paying 300 + 400 from 500
+ 12.2s  --------- step A9
+ 12.2s  A         UPDATE 1
+ 12.2s  A         BEGIN
+ 12.2s  A         [A9] balance reset to 500.00; A reads 500.00 and locks the row
+ 13.7s  --------- step B10
+ 13.7s        B   BEGIN
+ 15.2s  --------- step A11
+ 15.2s  A         UPDATE 1
+ 15.2s  A         [A11] A: check passed, balance set to 500.00 - 300
+ 15.2s  A         COMMIT
+ 15.2s  A         [A11] A committed
+ 15.2s        B   [B10] B reads 200.00 and locks the row
+ 15.2s        B   [B10] B: insufficient balance, payment rejected
+ 15.2s        B   ROLLBACK
+ 15.2s        B   [B10] final balance 200.00
+ 16.7s  --------- step A13
+ 16.7s  A         UPDATE 1
+ 16.7s  A         BEGIN
+ 16.7s  A         UPDATE 1
+ 16.7s  A         [A13] balance reset to 500.00; conditional update of A changed 1 row(s)
+ 18.3s  --------- step B14
+ 18.3s        B   BEGIN
+ 19.8s  --------- step A15
+ 19.8s  A         COMMIT
+ 19.8s  A         [A15] A committed
+ 19.8s        B   UPDATE 0
+ 19.8s        B   [B14] B: conditional update changed 0 rows, payment rejected
+ 19.8s        B   ROLLBACK
+ 21.3s  --------- step B16
+ 21.3s        B   [B16] final balance 200.00
+ 22.8s  --------- step A17
+ 22.8s  A         DELETE 1
+ 22.8s  A         [A17] test customer deleted
