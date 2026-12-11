@@ -8,6 +8,12 @@
 SET search_path = food;
 \pset footer off
 \pset pager off
+-- When run by demo/run_demo.sh (psql -v demo_pause=1), stop after each block
+-- so the viewer can read it; run alone, the script does not stop.
+\if :{?demo_pause}
+\else
+  \set demo_pause 0
+\endif
 SELECT current_user AS logged_in_as;
 
 \echo
@@ -26,6 +32,9 @@ SELECT c.code AS component, p.quantity_per_batch AS needs, s.on_hand
  ORDER BY c.code;
 SELECT ingredient_code, on_hand FROM v_stock_status WHERE branch_id = 2 AND ingredient_code = 'KOFTE-MIX';
 
+\if :demo_pause
+  \prompt '                                              [Enter: next step] ' dummy
+\endif
 \echo
 \echo '=== 2. CALL complete_prep_batch ===================================================='
 CALL complete_prep_batch(:b);
@@ -39,6 +48,9 @@ SELECT c.code AS component, s.on_hand
  ORDER BY c.code;
 SELECT ingredient_code, on_hand FROM v_stock_status WHERE branch_id = 2 AND ingredient_code = 'KOFTE-MIX';
 
+\if :demo_pause
+  \prompt '                                              [Enter: next step] ' dummy
+\endif
 \echo
 \echo '=== 3. Denied: the kitchen cannot write the stock ledger directly (BR6) ============'
 INSERT INTO stock_movement (branch_id, ingredient_id, kind, quantity, moved_at)

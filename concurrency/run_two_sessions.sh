@@ -28,7 +28,8 @@ T0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 export T0
 elapsed() { perl -MTime::HiRes=time -e 'printf "%5.1fs", time - $ENV{T0}'; }
 label() { perl -MTime::HiRes=time -e '$| = 1; my $w = shift;
-                                      while (<STDIN>) { printf "%5.1fs  %-9s %s", time - $ENV{T0}, $w, $_ }' "$1"; }
+                                      while (<STDIN>) { s{psql:\S*/([ab]):}{psql:$1:};   # drop the temp FIFO path
+                                                        printf "%5.1fs  %-9s %s", time - $ENV{T0}, $w, $_ }' "$1"; }
 
 psql -X -d "$DB" -f "$WORK/a" 2>&1 | label "A" &
 PA=$!
