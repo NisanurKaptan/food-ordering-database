@@ -217,4 +217,8 @@ The complete output of each run is in `docs/concurrency_runs/`.
 
 ## Demo video
 
-TODO (final submission)
+https://drive.google.com/file/d/17lFuDqO3Ilfmu-Z8OWg6DrMsyEEdNCCH/view?usp=sharing
+
+A silent run of `demo/run_demo.sh --auto` (3 min 20 s) with titles on screen: the build on an empty
+database, the tests, the procedures `place_order` and `complete_prep_batch` with denied permissions,
+and concurrency experiment G2.3. See `demo/VIDEO_SCRIPT.md`.
