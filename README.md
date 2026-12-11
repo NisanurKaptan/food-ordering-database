@@ -211,7 +211,9 @@ The complete output of each run is in `docs/concurrency_runs/`.
 - `docs/security.md` — roles, privilege matrix, security decisions
 - `docs/performance.md` — indexes and EXPLAIN ANALYZE before/after
 - `docs/concurrency.md` — concurrency experiments G2.1–G2.4: results table and timelines
-- `docs/REPORT.pdf` — final report
+- `docs/REPORT.pdf` — final report. Source: `docs/report/report.html` and
+  `report.css`; rebuild with `docs/report/build_report.sh` (headless Google
+  Chrome prints the HTML to A4 and the script checks the 10–15 page limit)
 
 ## Demo video
 

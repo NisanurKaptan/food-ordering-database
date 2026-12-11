@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CMPE 351 Project 03 — S3 Food Ordering — Final Report</title>
+<link rel="stylesheet" href="report.css">
+</head>
+<body>
+
+<!-- ======================================================================= -->
+<!-- Title page                                                               -->
+<!-- ======================================================================= -->
+<section class="title">
+  <div class="course">CMPE 351 · DATABASE SYSTEMS · PROJECT 03</div>
+  <h1>Lezzet Durağı — Food Ordering Database</h1>
+  <div class="subtitle">Scenario S3 · PostgreSQL 17 · schema <code>food</code> · Final report</div>
+
+  <table class="meta">
+    <tr><td>Student</td><td>Nisanur Kaptan</td></tr>
+    <tr><td>Student number</td><td><span class="todo">student number</span></td></tr>
+    <tr><td>Repository</td><td class="mono">github.com/NisanurKaptan/cmpe351-project03</td></tr>
+    <tr><td>Tag</td><td class="mono">v1.0</td></tr>
+    <tr><td>Demo video</td><td><span class="todo">video link</span></td></tr>
+    <tr><td>Date</td><td>December 2026</td></tr>
+  </table>
+
+  <div class="toc">
+    <ol>
+      <li>Requirements and assumptions</li>
+      <li>ER diagram</li>
+      <li>Mapping to relations</li>
+      <li>Normalization (Part B)</li>
+      <li>Business-rule enforcement</li>
+      <li>Design decisions</li>
+      <li>Queries and tests</li>
+      <li>Indexes and EXPLAIN analysis</li>
+      <li>Concurrency experiments</li>
+      <li>Security and privilege matrix</li>
+      <li>Known limitations</li>
+      <li>Use of AI tools</li>
+    </ol>
+  </div>
+</section>
+
+
+
+<!-- ======================================================================= -->
+<h1 class="new-page">1. Requirements and assumptions</h1>
+
+<p>Lezzet Durağı is a chain of home-cooking and grill restaurants with four
+branches: Istanbul Kadıköy (KDK), Istanbul Beşiktaş (BJK), Ankara Çankaya and
+Izmir Alsancak. Customers order on the website or through the call centre; the
+food is cooked in the branch and delivered by the chain's own couriers. The
+database keeps the menu and recipes, ingredient stock per branch, purchasing,
+orders and payments, customer wallets, couriers and staff. All objects live in
+schema <code>food</code>. Out of scope: the website's user interface, the card
+payment gateway, courier GPS tracking, payroll, and accounting beyond payments
+and refunds.</p>
+
+<h2>Actors and roles</h2>
+<table>
+  <thead><tr><th>Actor</th><th>Role</th><th>Main tasks</th></tr></thead>
+  <tr><td>Order clerk (call centre, website)</td><td><code>order_clerk</code></td><td>Register customers and addresses, build an order in CART, check what the branch can cook, place it (<code>place_order</code>), record payments and wallet top-ups, cancel.</td></tr>
+  <tr><td>Kitchen clerk</td><td><code>kitchen_clerk</code></td><td>Follow open orders, start preparing, plan and complete prep batches (<code>complete_prep_batch</code>), record waste and stock counts.</td></tr>
+  <tr><td>Dispatcher</td><td><code>dispatcher</code></td><td>Open and close courier shifts, assign a courier (<code>dispatch_order</code>), record the delivery.</td></tr>
+  <tr><td>Purchasing officer</td><td><code>purchasing_officer</code></td><td>Maintain suppliers and offers, create purchase orders, receive deliveries in parts (<code>receive_purchase_order_line</code>).</td></tr>
+  <tr><td>Support agent</td><td><code>support_agent</code></td><td>The only actor besides the administrator who reads customer phone and e-mail (BR12); refunds, reviews.</td></tr>
+  <tr><td>Administrator</td><td><code>food_admin</code></td><td>Master data (branches, staff and wages, menu and prices, recipes, tariffs, campaigns); roles and users.</td></tr>
+  <tr><td>Auditor (role only)</td><td><code>auditor</code></td><td>Read everything, change nothing.</td></tr>
+</table>
+
+<h2>Main assumptions</h2>
+<p>The scenario leaves these points open; each is a design decision
+(the full list of 20 is in <code>docs/requirements.md</code>).</p>
+<ol>
+  <li><b>Reserve, then consume.</b> Placing an order reserves its ingredients (BR2).
+    When the order moves to PREPARING, the reservation is released and one
+    <code>ORDER_USAGE</code> stock movement per ingredient is written. A cancelled
+    order (only from CART or PLACED) therefore never consumes stock.</li>
+  <li><b>Charged values are copied.</b> The current delivery fee (per branch and
+    district) and the current menu price are copied into the order and its lines
+    when they are created, and never change afterwards (BR4).</li>
+  <li><b>One campaign per order.</b> A campaign is a percentage discount with a
+    minimum subtotal, or free delivery. Free delivery is stored as a discount equal
+    to the fee, so BR9's formula <code>(lines − discount + fee) × 1.20</code> covers
+    both. A use counts for every order that is neither in CART nor CANCELLED.</li>
+  <li><b>Payments.</b> An order can be paid by several payments (card, cash, wallet);
+    a refund is a row linked to the payment it refunds. A wallet's balance equals
+    the sum of its transactions and is never negative.</li>
+  <li><b>Stock.</b> Quantities are in the ingredient's unit with three decimals;
+    the reorder level is per branch; exactly one supplier offer per ingredient is
+    preferred; a purchase-order line can be received in several deliveries (BR8).</li>
+  <li><b>Couriers.</b> Every employee belongs to one branch; a courier works only
+    for their own branch. A shift is open while its end time is NULL or in the
+    future. An order has at most one delivery.</li>
+  <li><b>Orders</b> are delivered only within the city of their branch, to one of
+    the ordering customer's own saved addresses. The promised time is set when the
+    order is placed (45 minutes).</li>
+</ol>
+
+<!-- ======================================================================= -->
+<figure class="landscape">
+  <img src="../er/er_v1.svg" alt="ER diagram">
+  <figcaption><b>2. ER diagram</b> (Chen notation, 24 entity types; vector graphic: zoom in to read; source
+  <code>docs/er/er_v1.puml</code>, also <code>docs/ER.pdf</code>). Double
+  rectangles are weak entities (ORDER_LINE, CUSTOMER_ADDRESS, PO_LINE,
+  DELIVERY_ZONE); thick lines are total participation. EMPLOYEE is specialized
+  (disjoint, partial) into COURIER and COOK. MANAGES and PREP_RECIPE are
+  recursive; RECIPE, OFFERS, STOCKS and PREP_RECIPE are M:N with attributes.</figcaption>
+</figure>
+
+<!-- ======================================================================= -->
+<h1>3. Mapping to relations</h1>
+
+<p>The 24 entity types and 32 relationship types become 28 tables. Every table
+has a primary key, every relationship is a foreign key, and every other
+candidate key is declared <code>UNIQUE</code>. The mapping rules used:</p>
+
+<table>
+  <thead><tr><th style="width:24%">ER construct</th><th>Mapping</th><th style="width:28%">Example</th></tr></thead>
+  <tr><td>Strong entity</td><td>Table with a surrogate key (<code>GENERATED ALWAYS AS IDENTITY</code>); natural keys such as codes become <code>UNIQUE</code>.</td><td><code>menu_item(menu_item_id)</code>, <code>UNIQUE(code)</code></td></tr>
+  <tr><td>Weak entity</td><td>Composite primary key: owner's key + partial key; FK to the owner with <code>ON DELETE CASCADE</code>.</td><td><code>order_line(order_id, line_no)</code></td></tr>
+  <tr><td>1:N relationship</td><td>Foreign key on the N side; <code>NOT NULL</code> when participation is total.</td><td><code>customer_order.branch_id</code></td></tr>
+  <tr><td>M:N with attributes</td><td>Junction table, PK = both FKs, attributes as columns.</td><td><code>recipe_line</code>, <code>supplier_offer</code>, <code>branch_stock</code></td></tr>
+  <tr><td>Recursive</td><td>Second FK to the same table (1:N) or a junction table with two FKs to it (M:N).</td><td><code>employee.manager_id</code>, <code>prep_recipe_line</code></td></tr>
+  <tr><td>Specialization</td><td>Supertype table + one table per subtype. <code>employee</code> has a <code>kind</code> column; each subtype has <code>kind</code> fixed by a <code>CHECK</code> and the composite FK <code>(employee_id, kind) → employee</code>, so an employee can be in at most one subtype (disjoint). A delivery references <code>courier</code>, so only a courier can be stored: a declarative guarantee instead of a trigger.</td><td><code>employee</code>, <code>courier</code>, <code>cook</code></td></tr>
+  <tr><td>1:1 (review of an order)</td><td>FK on the review side with <code>UNIQUE</code>.</td><td><code>review.order_id UNIQUE</code></td></tr>
+  <tr><td>DELIVERS (courier–order, with attributes)</td><td>Folded into the order (at most one delivery per order): <code>courier_id</code>, <code>dispatched_at</code>, <code>delivered_at</code>.</td><td><code>customer_order</code></td></tr>
+  <tr><td>Derived attributes</td><td>Stored and kept current by triggers and procedures, so that rules like BR1 are a simple <code>CHECK</code>; each has a consistency query.</td><td><code>branch_stock.on_hand</code>, <code>customer_order.subtotal</code></td></tr>
+</table>
+
+<p>Two mapping details enforce rules with keys alone. The order references its
+address with the composite FK <code>(customer_id, address_no)</code>, so the
+address must belong to the ordering customer. <code>customer_order.total</code>
+is a generated column computed from subtotal, discount and fee, so it cannot
+disagree with them. Domains (<code>amount_try</code>, <code>quantity</code>) and
+enums (<code>order_status</code>, <code>movement_kind</code>, …) carry the
+positivity and value-set checks.</p>
+
+<table class="compact">
+  <thead><tr><th>Table</th><th>Primary key</th><th class="num">FKs</th><th class="num">Rows</th>
+             <th>Table</th><th>Primary key</th><th class="num">FKs</th><th class="num">Rows</th></tr></thead>
+  <tr><td>branch</td><td>branch_id</td><td class="num">0</td><td class="num">4</td><td>menu_item</td><td>menu_item_id</td><td class="num">1</td><td class="num">32</td></tr>
+  <tr><td>delivery_zone</td><td>branch_id, district</td><td class="num">1</td><td class="num">24</td><td>recipe_line</td><td>menu_item_id, ingredient_id</td><td class="num">2</td><td class="num">147</td></tr>
+  <tr><td>employee</td><td>employee_id</td><td class="num">2</td><td class="num">42</td><td>ingredient</td><td>ingredient_id</td><td class="num">0</td><td class="num">63</td></tr>
+  <tr><td>courier</td><td>employee_id</td><td class="num">1</td><td class="num">16</td><td>prep_recipe_line</td><td>prepared_id, component_id</td><td class="num">2</td><td class="num">37</td></tr>
+  <tr><td>cook</td><td>employee_id</td><td class="num">1</td><td class="num">14</td><td>prep_batch</td><td>batch_id</td><td class="num">2</td><td class="num">276</td></tr>
+  <tr><td>courier_shift</td><td>shift_id</td><td class="num">1</td><td class="num">5,840</td><td>branch_stock</td><td>branch_id, ingredient_id</td><td class="num">2</td><td class="num">252</td></tr>
+  <tr><td>customer</td><td>customer_id</td><td class="num">0</td><td class="num">138</td><td>stock_movement</td><td>movement_id</td><td class="num">4</td><td class="num">52,734</td></tr>
+  <tr><td>customer_address</td><td>customer_id, address_no</td><td class="num">1</td><td class="num">197</td><td>supplier</td><td>supplier_id</td><td class="num">0</td><td class="num">12</td></tr>
+  <tr><td>wallet_transaction</td><td>txn_id</td><td class="num">3</td><td class="num">2,323</td><td>supplier_offer</td><td>supplier_id, ingredient_id</td><td class="num">2</td><td class="num">122</td></tr>
+  <tr><td>campaign</td><td>campaign_id</td><td class="num">0</td><td class="num">6</td><td>purchase_order</td><td>po_id</td><td class="num">2</td><td class="num">1,788</td></tr>
+  <tr><td>customer_order</td><td>order_id</td><td class="num">4</td><td class="num">5,474</td><td>po_line</td><td>po_id, line_no</td><td class="num">2</td><td class="num">3,450</td></tr>
+  <tr><td>order_line</td><td>order_id, line_no</td><td class="num">2</td><td class="num">11,994</td><td>review</td><td>review_id</td><td class="num">1</td><td class="num">1,433</td></tr>
+  <tr><td>payment</td><td>payment_id</td><td class="num">1</td><td class="num">5,570</td><td>category</td><td>category_id</td><td class="num">0</td><td class="num">6</td></tr>
+  <tr><td>refund</td><td>refund_id</td><td class="num">1</td><td class="num">194</td><td>audit_log</td><td>log_id</td><td class="num">0</td><td class="num">—</td></tr>
+</table>
+<p>Row counts after <code>build.sh</code> (deterministic seed, generator
+<code>seed/generate_seed.py</code>). The whole build runs in about 12 seconds
+from an empty database.</p>
+
+<!-- ======================================================================= -->
+<h1 class="new-page">4. Normalization (Part B)</h1>
+
+<h2>B2. The legacy export</h2>
+<p>Before the new system each branch kept a spreadsheet with one row per order
+line: <code>legacy_orders(order_no, order_time, branch_code, branch_name,
+customer_no, customer_name, customer_phones, delivery_district, delivery_fee,
+courier_id, courier_name, item_code, item_name, menu_price, unit_price,
+quantity)</code>, with the functional dependencies</p>
+<pre>F1 order_no → order_time, branch_code, customer_no, delivery_district, courier_id
+F2 customer_no → customer_name, customer_phones      F3 branch_code → branch_name
+F4 courier_id → courier_name                          F5 branch_code, delivery_district → delivery_fee
+F6 item_code → item_name, menu_price                  F7 order_no, item_code → unit_price, quantity</pre>
+<ul>
+  <li><b>1NF.</b> <code>customer_phones</code> is a list; it moves to
+    <code>customer_phone(customer_no, phone)</code>.</li>
+  <li><b>Key.</b> <code>{order_no, item_code}⁺</code> contains all attributes and
+    neither attribute alone does, so it is the only candidate key.</li>
+  <li><b>2NF</b> removes the partial dependencies F1 and F6 (on part of the key);
+    <b>3NF</b> removes the transitive ones F2–F5 (through <code>order_no</code>
+    or <code>customer_no</code>). Every relation of the result has its key on the
+    left of each non-trivial FD, so it is also in <b>BCNF</b>.</li>
+</ul>
+<table>
+  <thead><tr><th>Relation</th><th>Key</th><th>From</th></tr></thead>
+  <tr><td><code>customer(customer_no, customer_name)</code>, <code>customer_phone(customer_no, phone)</code></td><td>customer_no; (customer_no, phone)</td><td>F2, 1NF</td></tr>
+  <tr><td><code>branch(branch_code, branch_name)</code></td><td>branch_code</td><td>F3</td></tr>
+  <tr><td><code>courier(courier_id, courier_name)</code></td><td>courier_id</td><td>F4</td></tr>
+  <tr><td><code>district_fee(branch_code, delivery_district, delivery_fee)</code></td><td>(branch_code, delivery_district)</td><td>F5</td></tr>
+  <tr><td><code>orders(order_no, order_time, branch_code, customer_no, delivery_district, courier_id)</code></td><td>order_no</td><td>F1</td></tr>
+  <tr><td><code>item(item_code, item_name, menu_price)</code></td><td>item_code</td><td>F6</td></tr>
+  <tr><td><code>order_line(order_no, item_code, unit_price, quantity)</code></td><td>(order_no, item_code)</td><td>F7</td></tr>
+</table>
+<p><b>Lossless and dependency-preserving.</b> Each split was made on an FD whose
+left side is the key of one of the two parts, so every join is lossless; a
+check script joins the parts of the sample data back and compares with the
+original (<code>normalization/b2_lossless_check.sql</code>, 4 PASS). Every FD
+F1–F7 lies inside one relation and is enforced by its primary key, so no
+dependency is lost.</p>
+<p><b>Why the order stores the fee and the price.</b> <code>menu_price</code>
+(F6) is the current price; <code>unit_price</code> (F7) is the price charged.
+They are different facts, not redundancy: a price change must not alter past
+orders. The same holds for the delivery fee, which is why
+<code>customer_order.delivery_fee</code> exists next to the tariff
+<code>delivery_zone.delivery_fee</code> (BR4).</p>
+
+<h2>B3. A relation in 3NF but not in BCNF</h2>
+<p><code>zone_courier(district, branch_code, courier_id)</code> with
+G1 <code>district, branch_code → courier_id</code> and
+G2 <code>courier_id → branch_code</code>. The candidate keys are
+<code>{district, branch_code}</code> and <code>{district, courier_id}</code>, so all
+three attributes are prime. G2 is allowed by 3NF (its right side is prime) but
+violates BCNF (<code>courier_id</code> is not a superkey): a courier's branch is
+repeated for every district they cover.</p>
+<p>The BCNF decomposition <code>courier_branch(courier_id, branch_code)</code> +
+<code>district_courier(district, courier_id)</code> is lossless but
+<b>loses G1</b>: its attributes are now in two tables, and the check script
+(<code>normalization/b3_zone_courier_check.sql</code>) inserts a second KDK courier
+for Moda without any error. <b>Chosen:</b> keep the 3NF table with
+<code>PRIMARY KEY (district, branch_code)</code> for G1, and enforce G2 with a
+composite FK <code>(courier_id, branch_code) → courier(courier_id, branch_code)</code>.
+The redundant <code>branch_code</code> can never disagree with the courier's
+branch, and both rules stay declarative, also under concurrency — a trigger on
+the BCNF tables would be exposed to write skew (Section 9, G2.4).</p>
+
+<!-- ======================================================================= -->
+<h1>5. Business-rule enforcement</h1>
+<p><code>sql/20_tests.sql</code> attacks each of BR1–BR11 at least once and prints
+PASS when the database refuses; <code>sql/21_security_tests.sql</code> covers
+BR12. Both stop with an error on the first FAIL.</p>
+<table class="compact">
+  <thead><tr><th style="width:5%">Rule</th><th style="width:27%">Summary</th><th>Enforcement</th><th style="width:13%">Tested in</th></tr></thead>
+  <tr><td>BR1</td><td>Stock on hand is never negative.</td><td><code>CHECK</code> constraints <code>branch_stock_on_hand_not_negative</code> and <code>branch_stock_reserved_within_on_hand</code>; <code>branch_stock</code> changes only through trigger <code>stock_movement_apply</code>.</td><td>20_tests</td></tr>
+  <tr><td>BR2</td><td>An order is placed only if every ingredient is available; placing reserves.</td><td><code>place_order</code>: needs from <code>order_requirements</code>; one conditional <code>UPDATE … WHERE on_hand − reserved &gt;= need</code> per ingredient in <code>ingredient_id</code> order; a shortage names the ingredient.</td><td>20_tests; G2.3</td></tr>
+  <tr><td>BR3</td><td>Status path CART → PLACED → PREPARING → ON_THE_WAY → DELIVERED; CANCELLED only from CART/PLACED, releasing reservations.</td><td>Enum <code>order_status</code>; trigger <code>order_status_check</code> (transition map); trigger <code>order_status_effects</code> releases or consumes the reservation. Clerk roles change status only through procedures.</td><td>20_tests</td></tr>
+  <tr><td>BR4</td><td>Lines keep their unit price; the order keeps its fee.</td><td><code>NOT NULL</code>; trigger <code>order_line_price</code> copies <code>menu_price</code>; <code>place_order</code> copies the zone's fee.</td><td>20_tests</td></tr>
+  <tr><td>BR5</td><td>A courier carries at most 3 orders, only during an open shift at the order's branch.</td><td><code>dispatch_order</code>: locks the courier row, then checks branch, open shift and the count of <code>ON_THE_WAY</code> orders.</td><td>20_tests; G2.4</td></tr>
+  <tr><td>BR6</td><td>Every stock change is a ledger row; stock = sum of movements.</td><td>Ledger <code>stock_movement</code>; <code>stock_movement_apply</code> updates <code>branch_stock</code>; <code>stock_movement_immutable</code> rejects <code>UPDATE</code>/<code>DELETE</code>.</td><td>20_tests; perf data check</td></tr>
+  <tr><td>BR7</td><td>Completing N prep batches consumes and produces stock, all or nothing.</td><td><code>complete_prep_batch</code>: <code>PREP_OUT</code> per recipe line, then <code>PREP_IN</code>; any shortage aborts the whole call.</td><td>20_tests (rollback shown)</td></tr>
+  <tr><td>BR8</td><td>A PO line is never received beyond the ordered quantity.</td><td><code>CHECK</code> <code>po_line_received_within_ordered</code>; <code>receive_purchase_order_line</code>.</td><td>20_tests</td></tr>
+  <tr><td>BR9</td><td>Total = (lines − discount + fee) × 1.20; payments ≤ total; refunds ≤ paid.</td><td>Generated column <code>total</code>; trigger <code>order_line_subtotal</code> recomputes the subtotal; <code>payment_within_total</code> and <code>refund_within_payment</code> lock the parent row and check the sums.</td><td>20_tests</td></tr>
+  <tr><td>BR10</td><td>Referenced master data cannot be deleted; deleting a CART order deletes its lines.</td><td>FKs <code>ON DELETE RESTRICT</code>; <code>order_line → customer_order ON DELETE CASCADE</code>; trigger <code>order_delete_only_cart</code>.</td><td>20_tests</td></tr>
+  <tr><td>BR11</td><td>Price and wage changes are logged with old/new value, user and time.</td><td>Triggers <code>menu_item_price_audit</code>, <code>employee_wage_audit</code> (one generic function) write <code>jsonb</code> old/new, <code>current_user</code>, <code>now()</code>.</td><td>20_tests</td></tr>
+  <tr><td>BR12</td><td>Only support agents and administrators read phone and e-mail.</td><td>Column privileges; other roles read <code>v_customer_directory</code> (e-mail hidden, phone masked).</td><td>21_security_tests</td></tr>
+</table>
+
+<!-- ======================================================================= -->
+<h1>6. Design decisions</h1>
+
+<h3>Stock as a ledger with a maintained balance</h3>
+<p>Every stock change is an insert into <code>stock_movement</code>; an
+<code>AFTER INSERT</code> trigger adds it to <code>branch_stock.on_hand</code>.
+The ledger answers "why is the stock what it is", the balance answers "how much
+is there" in one row read, and BR1 becomes a plain <code>CHECK</code> on that
+row. The cost is that the two must never disagree, so the ledger is append-only
+(a second trigger rejects updates and deletes) and only <code>food_admin</code>
+can write <code>branch_stock</code>.</p>
+
+<h3>Recompute, do not increment</h3>
+<p>The subtotal trigger recomputes <code>sum(quantity × unit_price)</code> for the
+affected order instead of adding the new line's amount. Recomputing is
+idempotent: it gives the right answer whatever the order of inserts, updates and
+deletes, and also when a line moves to another order. An incremental trigger
+would have doubled the seed's subtotals, which were first written by the seed
+itself; the seed now writes orders with subtotal 0 and sets discounts after the
+lines, so the discount <code>CHECK</code> never sees a half-built order.</p>
+
+<h3>BEFORE triggers check, AFTER triggers act</h3>
+<p>Validation (status transitions, price copy, payment sums, delete rule) runs in
+<code>BEFORE</code> triggers, which can reject or change the row before it is
+written. Side effects on other tables (stock, subtotal, audit log) run in
+<code>AFTER</code> triggers, which see the final row. The payment and refund
+triggers lock the parent row with <code>FOR UPDATE</code> before summing, so two
+concurrent payments cannot both pass a "≤ total" check (the same pattern as
+G2.1b).</p>
+
+<h3>Check and write in one statement</h3>
+<p><code>place_order</code> reserves with
+<code>UPDATE branch_stock SET reserved = reserved + need WHERE … AND on_hand − reserved &gt;= need</code>.
+If another order took the stock first, READ COMMITTED re-evaluates the
+<code>WHERE</code> clause on the newest row version after the wait, and the
+update changes 0 rows: the procedure raises "insufficient stock for ingredient
+X". There is no gap between check and write, so no lost update (G2.1c). The rows
+are visited in <code>ingredient_id</code> order, so two orders can never lock
+the same rows in opposite order (G2.3).</p>
+
+<h3>Procedures as the only door</h3>
+<p>The four required procedures and four helpers (<code>cancel_order</code>,
+<code>start_preparing</code>, <code>deliver_order</code>,
+<code>record_stock_change</code>) are <code>SECURITY DEFINER</code>, owned by
+<code>food_admin</code>, with <code>SET search_path = food, pg_temp</code>. No
+clerk role has <code>UPDATE</code> on <code>customer_order.status</code>:
+otherwise an order clerk could set PLACED directly and skip the stock check.
+The pinned <code>search_path</code> stops a caller from shadowing a table with
+an object of their own (shown in <code>21_security_tests.sql</code>). The audit
+trigger function is deliberately <i>not</i> <code>SECURITY DEFINER</code>, so
+<code>current_user</code> records the real user.</p>
+
+<h3>All or nothing, with clear messages</h3>
+<p><code>complete_prep_batch</code> writes its <code>PREP_OUT</code> movements in a
+nested <code>BEGIN … EXCEPTION</code> block (an implicit savepoint). A
+<code>check_violation</code> is translated, using the constraint name from
+<code>GET STACKED DIAGNOSTICS</code>, into a message that names the ingredient,
+and then re-raised, so the whole call is rolled back (BR7). Other errors are
+re-raised unchanged rather than hidden.</p>
+
+<h3>Smaller decisions</h3>
+<ul>
+  <li><code>po_line</code> keeps its natural key <code>(po_id, line_no)</code> and gets a
+    surrogate <code>po_line_id UNIQUE</code>, because the required signature
+    <code>receive_purchase_order_line(po_line_id, quantity)</code> takes one id.</li>
+  <li>Specialization with one table per subtype (Section 3), so "a delivery points
+    to a courier" is a foreign key.</li>
+  <li>B3 is solved with a composite FK instead of a trigger (Section 4).</li>
+</ul>
+<div class="todo">Read this section again and add or change decisions in your own
+words — the oral check will ask about them.</div>
+
+<!-- ======================================================================= -->
+<h1 class="new-page">7. Queries and tests</h1>
+<p><code>sql/10_queries.sql</code> holds the 20 required queries. Each starts with
+its business question and the expected number of rows on the sample data; the
+counts below were verified after the final build.</p>
+<table class="compact">
+  <thead><tr><th style="width:5%">#</th><th>Question</th><th style="width:34%">Technique</th><th class="num">Rows</th></tr></thead>
+  <tr><td>1</td><td>Food cost per portion and as % of the menu price</td><td>recursive CTE through prep recipes</td><td class="num">32</td></tr>
+  <tr><td>2</td><td>Ingredients below reorder level, with preferred supplier</td><td>joins, filter on available stock</td><td class="num">32</td></tr>
+  <tr><td>3</td><td>Customers who never placed an order</td><td>LEFT JOIN … IS NULL vs NOT EXISTS</td><td class="num">27 + 27</td></tr>
+  <tr><td>4</td><td>Net sales per month in 2026</td><td>GROUP BY month</td><td class="num">12</td></tr>
+  <tr><td>5</td><td>Top 3 items per branch</td><td>RANK() window (ties kept)</td><td class="num">13</td></tr>
+  <tr><td>6</td><td>Couriers rated above the overall average</td><td>subquery in HAVING</td><td class="num">7</td></tr>
+  <tr><td>7</td><td>Dead stock: on hand but no usage in 90 days</td><td>anti-join on the ledger</td><td class="num">4</td></tr>
+  <tr><td>8</td><td>Orders whose stored total differs from the recomputed one</td><td>consistency check</td><td class="num">0</td></tr>
+  <tr><td>9</td><td>Shortages for all planned prep batches</td><td>aggregate needs vs stock</td><td class="num">1</td></tr>
+  <tr><td>10</td><td>Cheapest supplier vs preferred</td><td>DISTINCT ON with tie-breaker</td><td class="num">58</td></tr>
+  <tr><td>11</td><td>Employees, manager, branch headcount</td><td>self LEFT JOIN, window count</td><td class="num">42</td></tr>
+  <tr><td>12</td><td>Campaigns above 80 % of their uses</td><td>CTE + LEFT JOIN</td><td class="num">2</td></tr>
+  <tr><td>13</td><td>Average delivery minutes per branch and quarter</td><td>GROUP BY two keys</td><td class="num">16</td></tr>
+  <tr><td>14</td><td>Suppliers that can supply a whole menu item</td><td>relational division (NOT EXISTS … NOT EXISTS)</td><td class="num">1</td></tr>
+  <tr><td>15</td><td>Cities with customers but no branch, and with both</td><td>EXCEPT, INTERSECT</td><td class="num">9</td></tr>
+  <tr><td>16</td><td>Stock value per branch with a total row</td><td>ROLLUP</td><td class="num">5</td></tr>
+  <tr><td>17</td><td>% delivered within 30 minutes per month</td><td>aggregate FILTER</td><td class="num">12</td></tr>
+  <tr><td>18</td><td>ABC classification by consumption value</td><td>running-sum window</td><td class="num">56</td></tr>
+  <tr><td>19</td><td>Wallet history with running balance</td><td>window ROWS UNBOUNDED PRECEDING</td><td class="num">20</td></tr>
+  <tr><td>20</td><td>Late deliveries with the courier's late count</td><td>window count per courier</td><td class="num">450</td></tr>
+</table>
+<p>Query 8 returning 0 rows is itself a test: every stored total agrees with its
+lines. Query 3 shows a classic trap: with the <code>placed_at</code> filter in
+the <code>WHERE</code> clause instead of the <code>ON</code> clause, the
+LEFT JOIN silently becomes an inner join.</p>
+
+<h2>Test results</h2>
+<table>
+  <thead><tr><th>Script</th><th>What it shows</th><th>Result</th></tr></thead>
+  <tr><td><code>build.sh</code></td><td>Rebuild from empty: reset, schema, functions, triggers, views, security, seed (with self-checks), indexes</td><td class="ok">no errors, ~12 s</td></tr>
+  <tr><td><code>sql/20_tests.sql</code></td><td>Views (incl. the rejected update through the <code>WITH CHECK OPTION</code> view); BR1–BR11 attacked; <code>place_order</code> and <code>complete_prep_batch</code> fail halfway and leave nothing behind</td><td class="ok">36 PASS, 0 FAIL</td></tr>
+  <tr><td><code>sql/21_security_tests.sql</code></td><td>For each role, allowed and denied actions with <code>SET ROLE</code>; BR12; search_path hijack attempt; a role with no grant at all</td><td class="ok">26 PASS, 0 FAIL</td></tr>
+  <tr><td><code>normalization/*.sql</code></td><td>B2 lossless join; B3 lost FD and the chosen constraints</td><td class="ok">exit 0</td></tr>
+</table>
+<p>All test scripts run inside transactions that roll back, so they can be run
+again and again on the same database.</p>
+
+<!-- ======================================================================= -->
+<h1 class="new-page">8. Indexes and EXPLAIN analysis</h1>
+<p><b>Setup.</b> <code>perf/generate_perf_data.sql</code> adds 320,000 stock
+movements (2024–2025 history: stock counts and disposals that cancel out, so
+every query still returns the same answer), growing <code>stock_movement</code>
+to 372,734 rows (39 MB). Each "before" plan drops the index inside a
+transaction that is rolled back; each query runs once before it is measured, so
+both runs read from the cache and the difference comes from the plan.
+PostgreSQL 17.11, default settings.</p>
+
+<table>
+  <thead><tr><th>Index (<code>sql/07_indexes.sql</code>)</th><th>Kind</th><th class="num">Size</th></tr></thead>
+  <tr><td><code>stock_movement (branch_id, ingredient_id, moved_at)</code></td><td>foreign key + composite</td><td class="num">16 MB</td></tr>
+  <tr><td><code>stock_movement (ingredient_id, moved_at) INCLUDE (quantity) WHERE kind IN ('ORDER_USAGE','PREP_OUT')</code></td><td>partial, covering</td><td class="num">1.9 MB</td></tr>
+  <tr><td><code>customer (lower(email))</code> UNIQUE, in <code>01_schema.sql</code></td><td>expression</td><td class="num">—</td></tr>
+</table>
+<p><b>Column order.</b> The equality columns (<code>branch_id</code>,
+<code>ingredient_id</code>) come first, so the index jumps straight to one stock
+row's movements; the range column <code>moved_at</code> comes last, where those
+entries are already in time order. The partial index stores only the 13 % of
+rows that are consumption, so it is an eighth of the size and other movement
+kinds never touch it.</p>
+
+<table>
+  <thead><tr><th style="width:24%">Experiment</th><th class="num">Before</th><th class="num">After</th><th>Plan change</th></tr></thead>
+  <tr><td>E1 BR6 check (stock row = sum of its movements)</td><td class="num">2,365 ms</td><td class="num">65 ms</td><td>Seq Scan of the ledger per stock row → Bitmap Index Scan on the FK index</td></tr>
+  <tr><td>E2 Q7 dead stock</td><td class="num">74.6 ms</td><td class="num">35.8 ms</td><td>Seq Scans → bitmap scan and backward index scan on the partial index</td></tr>
+  <tr><td>E3 Q18 ABC classification</td><td class="num">12.5 ms</td><td class="num">4.8 ms</td><td>Parallel Seq Scan → Index Only Scan, Heap Fetches: 0</td></tr>
+</table>
+
+<h3>E1 — why 36 ×</h3>
+<p>The correlated subquery runs once per stock row. Without an index on the
+foreign key, each of the 252 runs reads the whole ledger: 252 × 372,734 ≈ 94
+million rows. With the index each run reads only that stock row's ~1,480
+entries, through a bitmap scan that visits each page once in physical order. This is the general lesson that
+PostgreSQL does not index foreign keys by itself: the referencing side needs
+its own index.</p>
+
+<h3>E3 — the query had to change to use the index</h3>
+<p>The M2 version of Q18 filtered the movements with an aggregate
+<code>FILTER (WHERE kind IN …)</code>. A <code>FILTER</code> only decides which
+rows an aggregate counts; it does not limit which rows are read, so the planner
+cannot use a partial index for it and the query took 48.1 ms even with the index
+present. With the conditions moved into the <code>LEFT JOIN … ON</code> clause,
+the planner can prove that the partial index's predicate holds and reads only the
+index: an index-only scan with no heap fetches, after <code>VACUUM</code> set
+the visibility map. The output (md5 of the result) is identical before and after.</p>
+<pre>Index Only Scan using stock_movement_consumption_idx on stock_movement m
+    (actual time=0.002..0.024 rows=728 loops=56)
+  Index Cond: ((ingredient_id = i.ingredient_id) AND (moved_at &gt;= '2026-01-01 00:00:00+03')
+               AND (moved_at &lt; '2027-01-01 00:00:00+03'))
+  Heap Fetches: 0
+  Buffers: shared hit=369</pre>
+
+<h3>E4 — an index that is not used, and why that is right</h3>
+<ul>
+  <li><b>Low selectivity.</b> <code>WHERE branch_id = 1</code> matches 25.6 % of
+    the table (<code>pg_stats.most_common_freqs</code>). Those rows lie on nearly
+    every page, so random index access would cost more than one sequential read:
+    Parallel Seq Scan, 6.7 ms. Adding <code>AND ingredient_id = 4</code> (1,470
+    rows) switches to a bitmap index scan, 0.36 ms.</li>
+  <li><b>Small table.</b> <code>WHERE lower(email) = …</code> on
+    <code>customer</code> (138 rows, 4 pages) uses a Seq Scan, cost 6.07, although
+    the expression index matches exactly; forcing the index gives cost 8.16.</li>
+</ul>
+
+<!-- ======================================================================= -->
+<h1 class="new-page">9. Concurrency experiments</h1>
+<p>Each experiment runs in two <code>psql</code> sessions; the scripts in
+<code>concurrency/</code> mark steps A1, B2, A3, … and
+<code>concurrency/run_two_sessions.sh</code> sends one step every 1.5 s and
+timestamps every output line, so a statement that waited for a lock appears
+when the lock is released. Times below are from those runs (full output in
+<code>docs/concurrency_runs/</code>). <span class="wait">waits</span> marks a
+blocked statement.</p>
+
+<h2>G2.1 Lost update: two payments from one wallet</h2>
+<p>A wallet holds 500 TRY; A pays 300 from the phone, B pays 400 through the
+call centre. The application reads the balance, checks it, and writes back the
+value it computed (READ COMMITTED).</p>
+<table class="compact">
+  <thead><tr><th style="width:7%">Time</th><th>Session A (phone)</th><th>Session B (call centre)</th></tr></thead>
+  <tr><td>1.5 s</td><td></td><td><code>BEGIN; SELECT wallet_balance</code> → 500.00</td></tr>
+  <tr><td>3.1 s</td><td><code>BEGIN; SELECT wallet_balance</code> → 500.00</td><td></td></tr>
+  <tr><td>4.6 s</td><td></td><td>check 500 ≥ 400 passes</td></tr>
+  <tr><td>6.1 s</td><td>check passes; <code>UPDATE … = 200.00</code> (row locked)</td><td></td></tr>
+  <tr><td>7.6 s</td><td></td><td><code>UPDATE … = 100.00</code> <span class="wait">waits</span></td></tr>
+  <tr><td>9.1 s</td><td><code>COMMIT</code></td><td><code>UPDATE 1</code></td></tr>
+  <tr><td>10.7 s</td><td></td><td><code>COMMIT</code>; balance <b>100.00</b> — 700 TRY paid from 500</td></tr>
+</table>
+<p>B waited for the row lock, but its new value had already been computed from
+the stale read; after the wait, READ COMMITTED re-checks only the
+<code>WHERE</code> clause. The balance stays positive, so no constraint notices.
+<b>Fix 1</b>, <code>SELECT … FOR UPDATE</code>: B's read waits, then sees 200.00
+and rejects the payment. <b>Fix 2</b>, one statement
+<code>UPDATE … SET wallet_balance = wallet_balance − 400 WHERE … AND wallet_balance &gt;= 400</code>:
+after the wait the condition is re-evaluated on 200.00 and B's update changes
+0 rows. Both end at 200.00.</p>
+
+<h2>G2.2 The same payments under REPEATABLE READ</h2>
+<table class="compact">
+  <thead><tr><th style="width:7%">Time</th><th>Session A</th><th>Session B</th></tr></thead>
+  <tr><td>1.6 s</td><td></td><td><code>BEGIN ISOLATION LEVEL REPEATABLE READ</code>; reads 500.00</td></tr>
+  <tr><td>3.1 s</td><td>same; reads 500.00</td><td></td></tr>
+  <tr><td>6.1 s</td><td><code>UPDATE … = 200.00</code> (row locked)</td><td></td></tr>
+  <tr><td>7.6 s</td><td></td><td><code>UPDATE … = 100.00</code> <span class="wait">waits</span></td></tr>
+  <tr><td>9.2 s</td><td><code>COMMIT</code></td><td class="err"><code>ERROR: could not serialize access due to concurrent update</code></td></tr>
+  <tr><td>12.2 s</td><td></td><td>retry in a new transaction: reads 200.00, rejects; balance <b>200.00</b></td></tr>
+</table>
+<p>B's snapshot is older than A's committed change to the same row; under
+REPEATABLE READ, B may not overwrite a version it has never seen, so it is
+aborted (SQLSTATE 40001). The application must retry the whole transaction.
+Unlike the locking fixes, this detects the conflict instead of preventing it.</p>
+
+<h2>G2.3 Deadlock: two orders, two ingredients, opposite order</h2>
+<p>Two KDK orders both need BEEF-MINCE (id 5) and PIDE-DOUGH (id 59); the menu
+has no mozzarella or flour pizza, so these two take the roles of the scenario's
+example. A naive reservation follows the order lines.</p>
+<table class="compact">
+  <thead><tr><th style="width:7%">Time</th><th>Session A</th><th>Session B</th></tr></thead>
+  <tr><td>3.1 s</td><td><code>BEGIN</code>; reserve BEEF-MINCE (row locked)</td><td></td></tr>
+  <tr><td>4.6 s</td><td></td><td><code>BEGIN</code>; reserve PIDE-DOUGH (row locked)</td></tr>
+  <tr><td>6.1 s</td><td>reserve PIDE-DOUGH <span class="wait">waits</span> for B</td><td></td></tr>
+  <tr><td>7.7 s</td><td></td><td>reserve BEEF-MINCE <span class="wait">waits</span> for A — a cycle</td></tr>
+  <tr><td>8.8 s</td><td><code>UPDATE 1</code> (B's locks released)</td><td class="err"><code>ERROR: deadlock detected</code> — Process 17019 waits for ShareLock on transaction 72832; blocked by process 17018 …</td></tr>
+</table>
+<p>A session that has waited <code>deadlock_timeout</code> (1 s) looks for a
+cycle. A checked at ≈7.1 s, before B waited, and found none; B checked at 8.8 s,
+found the cycle and was aborted, which freed A. <b>Fix:</b> <code>place_order</code>
+reserves in <code>ingredient_id</code> order. Both transactions now lock row 5
+before row 59, so the second waits at row 5 while holding nothing: in the run,
+B's <code>CALL place_order</code> waited 1.5 s and then succeeded, with no
+abort.</p>
+
+<h2>G2.4 Write skew: two dispatchers, one courier (BR5)</h2>
+<p>A courier carries 2 orders. Two dispatchers each count the courier's orders
+(2 &lt; 3) and assign one more — to two <i>different</i> order rows. Each part
+uses its own courier.</p>
+<table class="compact">
+  <thead><tr><th style="width:15%">Isolation</th><th>Run</th><th style="width:18%">Courier carries</th></tr></thead>
+  <tr><td>READ COMMITTED</td><td>both count 2, both <code>UPDATE 1</code> without waiting, both commit</td><td class="err"><b>4</b> (BR5 broken)</td></tr>
+  <tr><td>REPEATABLE READ</td><td>same: no row is written by both, so snapshot isolation sees no conflict</td><td class="err"><b>4</b></td></tr>
+  <tr><td>SERIALIZABLE</td><td>A commits; B's <code>COMMIT</code>: <code>could not serialize access due to read/write dependencies among transactions</code> (canceled as a pivot)</td><td class="ok">3</td></tr>
+  <tr><td>READ COMMITTED + <code>dispatch_order</code></td><td>A locks the courier row and dispatches; B's call <span class="wait">waits</span> 1.5 s, then counts 3: <code>courier 9 already carries 3 orders</code></td><td class="ok">3</td></tr>
+</table>
+<p>The rule is about a <i>set</i> of rows. REPEATABLE READ only refuses to
+overwrite a <i>row</i> changed after the snapshot, which saved G2.2 but not
+this case. SERIALIZABLE (SSI) tracks what each transaction read and finds the
+cycle A→B→A. The project's fix turns the set rule into a row conflict by
+locking the courier row before counting; it works under READ COMMITTED, where
+the count after the wait takes a fresh snapshot.</p>
+
+<table class="compact">
+  <thead><tr><th>Experiment</th><th>Anomaly</th><th>Lowest level that prevents it</th><th>Fix used</th></tr></thead>
+  <tr><td>G2.1 / G2.2</td><td>lost update</td><td>REPEATABLE READ (with retry)</td><td><code>FOR UPDATE</code> or conditional <code>UPDATE</code></td></tr>
+  <tr><td>G2.3</td><td>deadlock</td><td>none: possible at every level</td><td>one global lock order</td></tr>
+  <tr><td>G2.4</td><td>write skew</td><td>SERIALIZABLE</td><td>lock the courier row first</td></tr>
+</table>
+<p>In ACID terms all four are isolation problems; G2.1 and G2.4 break
+consistency (business rules) while every constraint holds row by row, and
+G2.3 shows atomicity: the deadlock victim's first reservation is undone with the
+rest of its transaction.</p>
+
+<!-- ======================================================================= -->
+<section class="landscape-section">
+<h1>10. Security and privilege matrix</h1>
+<p class="legend">S/I/U/D = SELECT/INSERT/UPDATE/DELETE, X = EXECUTE; a letter with columns in brackets is a column privilege. Generated from the system catalog after a build.</p>
+<!-- matrix:start -->
+<table class="matrix">
+  <colgroup><col style="width:14%"><col style="width:6%"><col style="width:25%"><col style="width:7%"><col style="width:15%"><col style="width:16%"><col style="width:10%"><col style="width:7%"></colgroup>
+  <thead><tr><th>Object</th><th>food_<wbr>admin</th><th>order_<wbr>clerk</th><th>kitchen_<wbr>clerk</th><th>dispatcher</th><th>purchasing_<wbr>officer</th><th>support_<wbr>agent</th><th>auditor</th></tr></thead>
+  <tr><td>audit_log</td><td>IS</td><td></td><td></td><td></td><td></td><td></td><td>S</td></tr>
+  <tr><td>branch</td><td>DISU</td><td>S</td><td>S</td><td>S</td><td>S</td><td>S</td><td>S</td></tr>
+  <tr><td>branch_stock</td><td>DISU</td><td>S</td><td>S</td><td></td><td>S</td><td></td><td>S</td></tr>
+  <tr><td>campaign</td><td>DISU</td><td>S</td><td></td><td></td><td></td><td></td><td>S</td></tr>
+  <tr><td>category</td><td>DISU</td><td>S</td><td>S</td><td>S</td><td>S</td><td>S</td><td>S</td></tr>
+  <tr><td>cook</td><td>DISU</td><td></td><td></td><td></td><td></td><td></td><td>S</td></tr>
+  <tr><td>courier</td><td>DISU</td><td></td><td></td><td>S</td><td></td><td></td><td>S</td></tr>
+  <tr><td>courier_shift</td><td>DISU</td><td></td><td></td><td>IS U(ends_at)</td><td></td><td></td><td>S</td></tr>
+  <tr><td>customer</td><td>DISU</td><td>I(email,<wbr> full_name,<wbr> phone)<br>S(created_at,<wbr> customer_id,<wbr> full_name,<wbr> wallet_balance)<br>U(wallet_balance)</td><td></td><td></td><td></td><td>S U(wallet_balance)</td><td>S</td></tr>
+  <tr><td>customer_address</td><td>DISU</td><td>ISU</td><td></td><td></td><td></td><td>S</td><td>S</td></tr>
+  <tr><td>customer_order</td><td>DISU</td><td>DS I(address_no,<wbr> branch_id,<wbr> campaign_id,<wbr> customer_id)</td><td></td><td>S</td><td></td><td>S</td><td>S</td></tr>
+  <tr><td>delivery_zone</td><td>DISU</td><td>S</td><td></td><td>S</td><td></td><td></td><td>S</td></tr>
+  <tr><td>employee</td><td>DISU</td><td></td><td></td><td>S(branch_id,<wbr> employee_id,<wbr> full_name,<wbr> kind)</td><td></td><td></td><td>S</td></tr>
+  <tr><td>ingredient</td><td>DISU</td><td>S</td><td>S</td><td>S</td><td>S</td><td>S</td><td>S</td></tr>
+  <tr><td>menu_item</td><td>DISU</td><td>S</td><td>S</td><td>S</td><td>S</td><td>S</td><td>S</td></tr>
+  <tr><td>order_line</td><td>DISU</td><td>DS I(line_no,<wbr> menu_item_id,<wbr> order_id,<wbr> quantity)<br>U(quantity)</td><td>S</td><td></td><td></td><td>S</td><td>S</td></tr>
+  <tr><td>payment</td><td>DISU</td><td>IS</td><td></td><td></td><td></td><td>S</td><td>S</td></tr>
+  <tr><td>po_line</td><td>DISU</td><td></td><td></td><td></td><td>S I(ingredient_id,<wbr> line_no,<wbr> ordered_qty,<wbr> po_id,<wbr> unit_price)</td><td></td><td>S</td></tr>
+  <tr><td>prep_batch</td><td>DISU</td><td></td><td>S</td><td></td><td></td><td></td><td>S</td></tr>
+  <tr><td>prep_recipe_line</td><td>DISU</td><td></td><td>S</td><td></td><td></td><td></td><td>S</td></tr>
+  <tr><td>purchase_order</td><td>DISU</td><td></td><td></td><td></td><td>S I(branch_id,<wbr> ordered_at,<wbr> supplier_id)</td><td></td><td>S</td></tr>
+  <tr><td>recipe_line</td><td>DISU</td><td>S</td><td>S</td><td></td><td></td><td></td><td>S</td></tr>
+  <tr><td>refund</td><td>DISU</td><td></td><td></td><td></td><td></td><td>IS</td><td>S</td></tr>
+  <tr><td>review</td><td>DISU</td><td></td><td></td><td></td><td></td><td>S</td><td>S</td></tr>
+  <tr><td>stock_movement</td><td>IS</td><td></td><td></td><td></td><td></td><td></td><td>S</td></tr>
+  <tr><td>supplier</td><td>DISU</td><td></td><td></td><td></td><td>ISU</td><td></td><td>S</td></tr>
+  <tr><td>supplier_offer</td><td>DISU</td><td></td><td></td><td></td><td>DISU</td><td></td><td>S</td></tr>
+  <tr><td>wallet_transaction</td><td>DISU</td><td>IS</td><td></td><td></td><td></td><td>IS</td><td>S</td></tr>
+  <tr><td>v_customer_directory</td><td>DISU</td><td>S</td><td></td><td></td><td></td><td>S</td><td>S</td></tr>
+  <tr><td>v_menu_availability</td><td>DISU</td><td>S</td><td>S</td><td></td><td></td><td></td><td>S</td></tr>
+  <tr><td>v_monthly_sales</td><td>DISU</td><td></td><td></td><td></td><td></td><td></td><td>S</td></tr>
+  <tr><td>v_open_orders</td><td>DISU</td><td></td><td>S</td><td>S</td><td></td><td></td><td>S</td></tr>
+  <tr><td>v_planned_prep_batches</td><td>DISU</td><td></td><td>ISU</td><td></td><td></td><td></td><td>S</td></tr>
+  <tr><td>v_stock_status</td><td>DISU</td><td></td><td>S</td><td></td><td>S</td><td></td><td>S</td></tr>
+  <tr><td>cancel_order()</td><td>X</td><td>X</td><td></td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>complete_prep_batch()</td><td>X</td><td></td><td>X</td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>deliver_order()</td><td>X</td><td></td><td></td><td>X</td><td></td><td></td><td></td></tr>
+  <tr><td>dispatch_order()</td><td>X</td><td></td><td></td><td>X</td><td></td><td></td><td></td></tr>
+  <tr><td>order_requirements()</td><td>X</td><td>X</td><td>X</td><td></td><td></td><td>X</td><td>X</td></tr>
+  <tr><td>order_total()</td><td>X</td><td>X</td><td>X</td><td></td><td></td><td>X</td><td>X</td></tr>
+  <tr><td>place_order()</td><td>X</td><td>X</td><td></td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>portions_available()</td><td>X</td><td>X</td><td>X</td><td></td><td></td><td>X</td><td>X</td></tr>
+  <tr><td>receive_purchase_order_line()</td><td>X</td><td></td><td></td><td></td><td>X</td><td></td><td></td></tr>
+  <tr><td>record_stock_change()</td><td>X</td><td></td><td>X</td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>start_preparing()</td><td>X</td><td></td><td>X</td><td></td><td></td><td></td><td></td></tr>
+</table>
+<!-- matrix:end -->
+</section>
+
+<p><b>Privilege matrix, notes.</b> Seven <code>NOLOGIN</code> roles carry the privileges; two demo logins
+(<code>demo_order_clerk</code>, <code>demo_kitchen_clerk</code>) are members.
+<code>PUBLIC</code> has no privilege in schema <code>food</code>.</p>
+<p>Main points: phone and e-mail are readable only by <code>support_agent</code>
+and <code>food_admin</code> (column privileges, BR12); no role but
+<code>food_admin</code> may update or delete the audit log or the stock ledger;
+status changes and stock changes go through <code>SECURITY DEFINER</code>
+procedures, each executable only by its role; the dispatcher reads employees
+without the wage column.</p>
+
+
+<!-- ======================================================================= -->
+<h1>11. Known limitations</h1>
+<ul>
+  <li>An order clerk can still change the lines of a PLACED order; the
+    reservation then no longer matches the lines. Rejecting it in the line
+    trigger would also reject the seed, which inserts finished orders.</li>
+  <li><code>customer.wallet_balance</code> is updated directly by the clerk and
+    the support agent next to the wallet transaction they insert, not by a
+    procedure; it is protected by the non-negative domain, not by a lock
+    protocol. A <code>wallet_pay</code> procedure with the conditional update of
+    G2.1c would close this.</li>
+  <li><code>dispatch_order</code>'s courier lock relies on READ COMMITTED; called
+    inside a REPEATABLE READ transaction the count after the wait would use the
+    old snapshot.</li>
+  <li>Courier shifts in the seed follow the wall clock, so tests open their own
+    shifts; the demo logins have no password.</li>
+  <li>Performance figures are single runs on a laptop with default settings.</li>
+</ul>
+
+<!-- ======================================================================= -->
+<h1>12. Use of AI tools</h1>
+<p><b>Tool.</b> I used one AI tool: <b>Claude Code</b> (Anthropic), an AI coding
+agent that runs on my computer, reads and writes the files of the repository and
+runs commands such as <code>psql</code>, <code>build.sh</code> and
+<code>git</code>. I used it through the whole project. Most of the code, the
+documentation and the first draft of this report were written by the tool.</p>
+
+<table>
+  <thead><tr><th style="width:15%">Stage</th><th>What the AI tool did</th><th style="width:30%">What I did</th></tr></thead>
+  <tr><td>M1<br>16 Nov 2026</td><td>Read the assignment with me; set up the repository and the build script; wrote the requirements document, the ER model (PlantUML source and notes), Part B2 and B3 with their check scripts, and the first version of the 28-table schema.</td><td>Set the order of the work; accepted or rejected the options it proposed; checked the submission page and submitted M1.</td></tr>
+  <tr><td>M2<br>22–25 Nov</td><td>Wrote the seed generator and seed data, the views, queries 1–20 with their expected row counts, the README and experiment G2.1. On my instruction it also made commits and pushes, created the tag <code>m2</code>, added the lecturer as a collaborator, answered the review issue and submitted M2 in the classroom app.</td><td>Decided which part to do next and approved each step; asked it to check the lecturer's feedback and to act on it.</td></tr>
+  <tr><td>Final<br>11 Dec</td><td>Wrote the functions, triggers and procedures, <code>20_tests.sql</code>, the roles and <code>21_security_tests.sql</code>, the performance data, the indexes and EXPLAIN experiments, experiments G2.2–G2.4, the documentation, and the draft of this report.</td><td>Set the order of the parts; made part of the commits; asked for the report draft and wrote this statement with it.</td></tr>
+</table>
+
+<p><b>How the output was checked.</b> Every part is checked by scripts that run
+against the database, not only by reading the code: <code>build.sh</code> from an
+empty database, <code>20_tests.sql</code> (36 PASS), <code>21_security_tests.sql</code>
+(26 PASS), the two normalization check scripts, the expected row count of every
+query, and the recorded runs of the four concurrency experiments. The tool ran
+these checks and reported their results; all scripts and outputs are in the
+repository, so every result can be reproduced. When a check failed during the
+work (for example a seed order that the new subtotal trigger made inconsistent,
+or a function that failed under a different <code>search_path</code>), the
+cause was fixed; no test was weakened to pass.</p>
+
+<p><b>Responsibility.</b> The design decisions in this report were proposed by the
+tool and accepted by me. I am responsible for the content submitted under my
+name.</p>
+
+</body>
+</html>

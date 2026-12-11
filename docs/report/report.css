@@ -1,0 +1,111 @@
+/* Print style for docs/REPORT.pdf (A4, rendered by headless Chrome). */
+
+@page {
+  size: A4;
+  margin: 18mm 17mm 18mm 17mm;
+  @bottom-center {
+    content: counter(page) " / " counter(pages);
+    font: 8pt "Helvetica Neue", Arial, sans-serif;
+    color: #666;
+  }
+  @top-right {
+    content: "CMPE 351 · Project 03 · S3 Food Ordering";
+    font: 8pt "Helvetica Neue", Arial, sans-serif;
+    color: #888;
+  }
+}
+@page :first {
+  @top-right { content: none; }
+}
+/* The ER diagram is wide: it gets a landscape page of its own. */
+@page landscape {
+  size: A4 landscape;
+  margin: 9mm 12mm 11mm;
+}
+
+html {
+  font: 10.4pt/1.42 "Charter", "Georgia", serif;
+  color: #111;
+}
+body { margin: 0; }
+
+h1, h2, h3, h4, .title, th, figcaption, .meta {
+  font-family: "Helvetica Neue", Arial, sans-serif;
+}
+h1 {
+  font-size: 15pt;
+  margin: 0 0 6pt;
+  padding-bottom: 3pt;
+  border-bottom: 1.5pt solid #1f4e79;
+  color: #1f4e79;
+  break-after: avoid;
+}
+h1.new-page { break-before: page; }
+h2 { font-size: 11.5pt; margin: 11pt 0 4pt; color: #1f4e79; break-after: avoid; }
+h3 { font-size: 10pt; margin: 8pt 0 3pt; break-after: avoid; }
+p { margin: 0 0 5pt; text-align: justify; hyphens: auto; }
+ul, ol { margin: 0 0 5pt; padding-left: 15pt; }
+li { margin-bottom: 2pt; }
+
+code, pre, .mono { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 8.3pt; }
+code { background: #f2f4f7; padding: 0 2pt; border-radius: 2pt; }
+pre {
+  background: #f5f7fa;
+  border-left: 2pt solid #1f4e79;
+  padding: 4pt 6pt;
+  margin: 3pt 0 6pt;
+  white-space: pre-wrap;
+  break-inside: avoid;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 3pt 0 7pt;
+  font-size: 8.6pt;
+  line-height: 1.28;
+}
+thead { display: table-header-group; }   /* repeat the header on a new page */
+tr { break-inside: avoid; }
+th, td { border: 0.5pt solid #b9c2cc; padding: 2pt 4pt; vertical-align: top; text-align: left; }
+th { background: #e8eef5; font-size: 8.2pt; }
+table.compact { font-size: 7.6pt; }
+table.compact td, table.compact th { padding: 1.2pt 3pt; }
+table.matrix { font-size: 6.8pt; table-layout: fixed; line-height: 1.1; margin-bottom: 4pt; }
+table.matrix td, table.matrix th { padding: 0.6pt 2.5pt; overflow-wrap: anywhere; }
+table.matrix td:first-child { font-family: "SF Mono", Menlo, monospace; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+.wait { color: #a33; font-weight: bold; }
+.err { color: #a33; }
+.ok { color: #276749; }
+
+.title { text-align: center; margin-top: 45mm; }
+.title .course { font-size: 11pt; color: #555; letter-spacing: 0.5pt; }
+.title h1 { border: none; font-size: 22pt; margin: 8pt 0 4pt; }
+.title .subtitle { font-size: 13pt; color: #333; }
+.meta { margin: 22mm auto 0; width: 70%; font-size: 9.5pt; }
+.meta td { border: none; padding: 2pt 4pt; }
+.meta td:first-child { color: #666; width: 35%; }
+
+.toc { margin: 18mm auto 0; width: 70%; text-align: left; font-family: "Helvetica Neue", Arial, sans-serif; font-size: 9.5pt; }
+.toc ol { columns: 2; column-gap: 12mm; margin: 0; }
+
+.todo {
+  border: 1pt dashed #c05621;
+  background: #fffaf0;
+  padding: 4pt 7pt;
+  margin: 4pt 0 7pt;
+}
+.todo::before { content: "TODO  "; font: bold 8pt "Helvetica Neue", Arial, sans-serif; color: #c05621; }
+
+/* The privilege matrix has 8 columns: it is printed on a landscape page too. */
+.landscape-section { page: landscape; break-before: page; break-after: page; }
+.landscape { page: landscape; break-before: page; break-after: page; margin: 0; }
+.landscape img { width: 100%; max-height: 172mm; object-fit: contain; display: block; }
+figcaption { font-size: 8.5pt; color: #444; margin-top: 3pt; }
+.keep { break-inside: avoid; }
+.two-col { columns: 2; column-gap: 8mm; }
+.two-col > * { break-inside: avoid; }
+
+.landscape-section h1 { margin-bottom: 2pt; }
+p.legend { font-size: 8pt; color: #444; margin: 0 0 2pt; }
