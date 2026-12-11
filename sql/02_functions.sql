@@ -5,6 +5,15 @@
 
 SET search_path = food;
 
+-- Every function below pins its own search_path (SET search_path = food, pg_temp).
+-- The bodies name tables without the schema. Without the setting they would be
+-- resolved with the CALLER's search_path: a client whose search_path does not
+-- contain food gets "relation does not exist", and a caller could put its own
+-- schema first and make the function read a fake table of the same name.
+-- pg_temp goes last so that a temporary table can never shadow a real one.
+-- Cost: a SQL function with a SET clause is not inlined into the calling query;
+-- it runs as a separate call per row. For these small lookups that is acceptable.
+
 -- ---------------------------------------------------------------------------
 -- portions_available: how many portions of a menu item a branch can still cook
 -- ---------------------------------------------------------------------------
@@ -17,7 +26,9 @@ SET search_path = food;
 -- the planner may evaluate it once per row within one statement.
 CREATE FUNCTION portions_available(p_menu_item_id integer, p_branch_id integer)
 RETURNS integer
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE
+SET search_path = food, pg_temp
+AS $$
   SELECT coalesce(min(floor(coalesce(s.on_hand - s.reserved, 0) / r.quantity_per_portion)), 0)::integer
     FROM recipe_line r
     LEFT JOIN branch_stock s
@@ -48,7 +59,9 @@ RETURNS TABLE (ingredient_id   integer,
                unit            unit_kind,
                required_qty    quantity,
                available_qty   quantity)
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE
+SET search_path = food, pg_temp
+AS $$
   SELECT i.ingredient_id,
          i.code,
          i.unit,
@@ -80,7 +93,9 @@ $$;
 -- An order without lines has a lines sum of 0; an unknown order returns NULL.
 CREATE FUNCTION order_total(p_order_id integer)
 RETURNS numeric(10,2)
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE
+SET search_path = food, pg_temp
+AS $$
   SELECT round((coalesce((SELECT sum(l.quantity * l.unit_price)
                             FROM order_line l
                            WHERE l.order_id = o.order_id), 0)
