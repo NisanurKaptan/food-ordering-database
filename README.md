@@ -1,6 +1,4 @@
-Scenario: S3 — Food Ordering
-
-# CMPE 351 · Project 03 — Lezzet Durağı (schema `food`)
+# Food Ordering Database — Lezzet Durağı (schema `food`)
 
 PostgreSQL database for a restaurant chain: menu, recipes, ingredient stock,
 orders, couriers and wallets.
